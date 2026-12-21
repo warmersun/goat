@@ -122,6 +122,10 @@ export interface GoatSimDebugApi {
     playerDist?: number;
     npcDist?: number;
   };
+  renderAudioCue(
+    cue: 'wolf_howl' | 'lion_snarl' | 'bear_roar',
+  ): Promise<{ sampleRate: number; samples: number[] }>;
+  getLoadedAudioSamples(): Promise<string[]>;
 }
 
 declare global {
@@ -290,6 +294,8 @@ export class GoatSimulatorGame {
           targetId: p.targetId,
         })),
       stageDecoyTest: (kind?: PredatorKind) => this.stageDecoyTest(kind),
+      renderAudioCue: (cue) => this.sound.renderCueOffline(cue),
+      getLoadedAudioSamples: () => this.sound.ensureSamplesLoaded(),
     };
 
     // Start main animation loop
@@ -590,8 +596,15 @@ export class GoatSimulatorGame {
           }
         },
         onAttackNpc: (goatId, damage, knockbackDir, sourceLabel) => {
+          const prevNpc = this.npcGoats.getPreyTargets().find((g) => g.id === goatId);
+          const npcDist = prevNpc
+            ? Math.hypot(
+                prevNpc.position.x - this.player.state.position.x,
+                prevNpc.position.z - this.player.state.position.z,
+              )
+            : Infinity;
           const res = this.npcGoats.applyPredatorAttack(goatId, damage, knockbackDir);
-          if (res.defeated) {
+          if (res.defeated && npcDist <= 40) {
             this.hud.pushToast(
               `${sourceLabel} caught another goat — run while it's busy!`,
               'info',
@@ -632,6 +645,7 @@ export class GoatSimulatorGame {
         onCliff,
         elevation,
         this.terrain.worldRadius,
+        this.cameraRig.getYaw(),
       );
 
       this.sound.setAmbient(

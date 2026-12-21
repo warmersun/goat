@@ -153,6 +153,8 @@ export class NpcGoatSystem {
   private kidCount = 0;
   private respawnTimers: Array<{ variant: 'male' | 'female'; timer: number }> = [];
   private threats: ReadonlyArray<ThreatSnapshot> = [];
+  private readonly lastPlayerPos = new THREE.Vector3();
+  private npcBleatCooldown = 0;
 
   private readonly tmpFwd = new THREE.Vector3();
   private readonly tmpLeft = new THREE.Vector3();
@@ -632,7 +634,15 @@ export class NpcGoatSystem {
     this.particles.emitHit(
       new THREE.Vector3(g.position.x, g.position.y + 0.85, g.position.z),
     );
-    this.sound.play('bleat');
+    const distToPlayer = Math.hypot(
+      g.position.x - this.lastPlayerPos.x,
+      g.position.z - this.lastPlayerPos.z,
+    );
+    if (distToPlayer < 24 && this.npcBleatCooldown <= 0) {
+      const vol = Math.max(0.12, (1 - distToPlayer / 24) * 0.48);
+      this.sound.play('bleat', vol);
+      this.npcBleatCooldown = 1.6;
+    }
 
     if (g.health <= 0) {
       if (this.active && this.active.npc === g) {
@@ -689,6 +699,8 @@ export class NpcGoatSystem {
     playerHurt: boolean,
   ): SocialInteractionResult {
     const safeDt = Math.min(dt, 0.05);
+    this.lastPlayerPos.copy(playerPos);
+    this.npcBleatCooldown = Math.max(0, this.npcBleatCooldown - safeDt);
 
     if (playerHurt && this.active) {
       this.cancelInteraction();

@@ -166,7 +166,7 @@ export type AudioCue =
   | 'mineral_rush';
 
 export interface SoundSystem {
-  play(cue: AudioCue): void;
+  play(cue: AudioCue, volume?: number): void;
   setMuted(muted: boolean): void;
   isMuted(): boolean;
   unlock(): void;

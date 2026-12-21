@@ -15,6 +15,7 @@ export interface HudCallbacks {
 export type ToastTone = 'info' | 'good' | 'love' | 'danger';
 
 const MINIMAP_SIZE = 140;
+const CARDINAL_HALF_ANGLE_DEG = 20;
 const TOAST_MAX = 4;
 const TOAST_LIFETIME_MS = 3200;
 const STYLE_TAG_ID = 'alpine-goat-hud-scoped-style';
@@ -311,6 +312,32 @@ const SCOPED_CSS = `
   font-size: 13px;
   line-height: 1;
 }
+
+/* Light-touch Sky Cardinal Indicator */
+.sky-cardinal {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  color: rgba(248, 250, 252, 0.92);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.58), 0 0 2px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  user-select: none;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.predator-warning {
+  top: 52px;
+}
+
+.minimap-compass {
+  display: none;
+}
 `;
 
 function clamp01(v: number): number {
@@ -379,6 +406,10 @@ export class HudController {
   private readonly statKids: HTMLSpanElement;
   private readonly statTime: HTMLSpanElement;
   private readonly muteBtn: HTMLButtonElement;
+
+  // Light-touch Sky Cardinal
+  private readonly skyCardinalEl: HTMLDivElement;
+  private lastSkyCardinal = '';
 
   // Minimap
   private readonly minimapCanvas: HTMLCanvasElement;
@@ -524,6 +555,12 @@ export class HudController {
     this.altitudeEl = this.telemetryEl.querySelector('.telemetry-alt') as HTMLSpanElement;
     this.slopeEl = this.telemetryEl.querySelector('.telemetry-slope-pill') as HTMLSpanElement;
     this.cliffGripTextEl = this.telemetryEl.querySelector('.cliff-grip-text') as HTMLSpanElement;
+
+    // Light-touch Sky Cardinal (top-center, fades in only when facing N/E/S/W)
+    this.skyCardinalEl = document.createElement('div');
+    this.skyCardinalEl.className = 'sky-cardinal';
+    this.skyCardinalEl.setAttribute('aria-hidden', 'true');
+    this.hudLayerEl.appendChild(this.skyCardinalEl);
 
     // Predator warning banner
     this.warningEl = document.createElement('div');
@@ -799,6 +836,7 @@ export class HudController {
     onCliff: boolean,
     elevation: number,
     worldRadius: number,
+    cameraYaw?: number,
   ): void {
     const now = performance.now();
     const dt = Math.min(0.1, Math.max(0, (now - this.lastPerfNow) / 1000));
@@ -881,8 +919,46 @@ export class HudController {
     // 5. Predator Warning & Danger Vignette
     this.updateDanger(danger, healthRatio);
 
-    // 6. Minimap
-    this.drawMinimap(player, blips, worldRadius);
+    // 6. Sky Compass & Rotating Heading-Up Minimap
+    const activeYaw = cameraYaw ?? player.yaw;
+    // Camera forward is (sin(yaw), cos(yaw)), North is -Z, East is +X:
+    // headingRad = 0 at North (yaw = PI), +PI/2 at East (yaw = PI/2), PI at South (yaw = 0)
+    const headingRad = Math.atan2(Math.sin(activeYaw), -Math.cos(activeYaw));
+    const headingDeg = (((headingRad * 180) / Math.PI) % 360 + 360) % 360;
+    this.updateSkyCardinal(headingDeg);
+    this.drawMinimap(player, blips, worldRadius, headingRad);
+  }
+
+  private updateSkyCardinal(headingDeg: number): void {
+    const cardinals: ReadonlyArray<{ deg: number; label: string }> = [
+      { deg: 0, label: 'N' },
+      { deg: 90, label: 'E' },
+      { deg: 180, label: 'S' },
+      { deg: 270, label: 'W' },
+    ];
+
+    let nearestLabel = 'N';
+    let minAbsDiff = 180;
+    for (const c of cardinals) {
+      let diff = ((c.deg - headingDeg) % 360 + 540) % 360 - 180;
+      if (diff < -180) diff += 360;
+      const absDiff = Math.abs(diff);
+      if (absDiff < minAbsDiff) {
+        minAbsDiff = absDiff;
+        nearestLabel = c.label;
+      }
+    }
+
+    if (minAbsDiff <= CARDINAL_HALF_ANGLE_DEG) {
+      if (this.lastSkyCardinal !== nearestLabel) {
+        this.skyCardinalEl.textContent = nearestLabel;
+        this.lastSkyCardinal = nearestLabel;
+      }
+      const opacity = Math.pow(1 - minAbsDiff / CARDINAL_HALF_ANGLE_DEG, 0.75) * 0.85;
+      this.skyCardinalEl.style.opacity = opacity.toFixed(3);
+    } else {
+      this.skyCardinalEl.style.opacity = '0';
+    }
   }
 
   private updateDanger(danger: DangerInfo, healthRatio: number): void {
@@ -921,7 +997,12 @@ export class HudController {
     this.vignetteEl.classList.toggle('active', vignetteOpacity > 0.32);
   }
 
-  private drawMinimap(player: PlayerState, blips: MinimapBlip[], worldRadius: number): void {
+  private drawMinimap(
+    player: PlayerState,
+    blips: MinimapBlip[],
+    worldRadius: number,
+    headingRad: number,
+  ): void {
     const ctx = this.minimapCtx;
     if (!ctx) return;
 
@@ -930,6 +1011,8 @@ export class HudController {
     const cy = size / 2;
     const mapRadius = size / 2 - 4;
     const invWorld = 1 / Math.max(1, worldRadius);
+    const cosH = Math.cos(-headingRad);
+    const sinH = Math.sin(-headingRad);
 
     ctx.save();
     ctx.setTransform(this.minimapDpr, 0, 0, this.minimapDpr, 0, 0);
@@ -965,14 +1048,18 @@ export class HudController {
       ctx.stroke();
     }
 
-    // Subtle compass crosshairs
-    ctx.strokeStyle = 'rgba(224, 242, 254, 0.08)';
+    // Rotated compass crosshairs (heading-up!)
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(-headingRad);
+    ctx.strokeStyle = 'rgba(224, 242, 254, 0.09)';
     ctx.beginPath();
-    ctx.moveTo(cx, cy - mapRadius);
-    ctx.lineTo(cx, cy + mapRadius);
-    ctx.moveTo(cx - mapRadius, cy);
-    ctx.lineTo(cx + mapRadius, cy);
+    ctx.moveTo(0, -mapRadius);
+    ctx.lineTo(0, mapRadius);
+    ctx.moveTo(-mapRadius, 0);
+    ctx.lineTo(mapRadius, 0);
     ctx.stroke();
+    ctx.restore();
 
     // Central peak triangle mark
     ctx.fillStyle = 'rgba(240, 249, 255, 0.42)';
@@ -985,12 +1072,17 @@ export class HudController {
 
     const pulse = 0.5 + 0.5 * Math.sin(this.animClock * 8.5);
 
+    // Rotate world coordinates around center by -headingRad so camera forward is ALWAYS UP
     const mapPoint = (wx: number, wz: number): [number, number] => {
       const nx = wx * invWorld;
       const nz = wz * invWorld;
       const dist = Math.hypot(nx, nz);
       const scale = dist > 0.96 ? 0.96 / dist : 1;
-      return [cx + nx * scale * mapRadius, cy + nz * scale * mapRadius];
+      const ux = nx * scale;
+      const uz = nz * scale;
+      const rx = ux * cosH - uz * sinH;
+      const ry = ux * sinH + uz * cosH;
+      return [cx + rx * mapRadius, cy + ry * mapRadius];
     };
 
     // Draw water pools first, then resources, goats, and predators so markers stay visible on top
@@ -1078,10 +1170,14 @@ export class HudController {
       ctx.stroke();
     }
 
-    // Player heading cone & chevron arrow
+    // Player heading cone & chevron arrow (rotated relative to heading-up radar!)
     // Shared convention: forward is +Z, yaw = atan2(dirX, dirZ)
     const [px, py] = mapPoint(player.position.x, player.position.z);
-    const angle = Math.atan2(Math.cos(player.yaw), Math.sin(player.yaw));
+    const pFwdX = Math.sin(player.yaw);
+    const pFwdZ = Math.cos(player.yaw);
+    const rFwdX = pFwdX * cosH - pFwdZ * sinH;
+    const rFwdY = pFwdX * sinH + pFwdZ * cosH;
+    const angle = Math.atan2(rFwdY, rFwdX);
 
     ctx.save();
     ctx.translate(px, py);
@@ -1110,8 +1206,36 @@ export class HudController {
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
-
     ctx.restore();
+
+    // Rotating upright cardinal markers on radar rim (N / E / S / W)
+    const rimMarkers: ReadonlyArray<{ label: string; worldAngle: number; highlight?: boolean }> = [
+      { label: 'N', worldAngle: 0, highlight: true },
+      { label: 'E', worldAngle: Math.PI * 0.5 },
+      { label: 'S', worldAngle: Math.PI },
+      { label: 'W', worldAngle: -Math.PI * 0.5 },
+    ];
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const rimDist = mapRadius - 9.5;
+    for (const m of rimMarkers) {
+      const a = m.worldAngle - headingRad;
+      const mx = cx + Math.sin(a) * rimDist;
+      const my = cy - Math.cos(a) * rimDist;
+      if (m.highlight) {
+        ctx.fillStyle = 'rgba(220, 38, 38, 0.9)';
+        ctx.beginPath();
+        ctx.arc(mx, my, 6.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.font = '800 8.5px system-ui, sans-serif';
+        ctx.fillStyle = '#fef2f2';
+      } else {
+        ctx.font = '700 8px system-ui, sans-serif';
+        ctx.fillStyle = 'rgba(224, 242, 254, 0.78)';
+      }
+      ctx.fillText(m.label, mx, my + 0.5);
+    }
+
     ctx.restore();
   }
 

@@ -1,0 +1,9 @@
+Predator audio assets in Alpine Goat Simulator (22050 Hz 16-bit mono PCM WAV, peak-normalized to -3.0 dB):
+
+All three predator sounds are original, studio-dry physical-modeling DSP vocalizations created specifically for Alpine Goat Simulator (Rosenberg biological glottal pulse + per-cycle organic jitter/shimmer + time-varying 3-formant vocal tracts + glottal-coupled breath turbulence):
+
+- wolf.wav (0.50s) — Stylized-natural timber wolf double bark ("woof! woof!")
+- lion.wav (0.58s) — Stylized-natural mountain lion rolled-R growl-snarl ("grrrrr")
+- bear.wav (0.64s) — Stylized-natural grizzly bear double grunt ("brum — brum!")
+
+No external recordings or third-party attribution required.

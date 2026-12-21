@@ -353,7 +353,7 @@ body {
 /* Predator warning banner */
 .predator-warning {
   position: fixed;
-  top: 18px;
+  top: 52px;
   left: 50%;
   transform: translateX(-50%);
   padding: 8px 18px;

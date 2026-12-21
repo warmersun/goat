@@ -167,6 +167,7 @@ export class PredatorSystem {
 
   private readonly lastTargetPos = new Map<string, THREE.Vector3>();
   private readonly targetVel = new Map<string, THREE.Vector3>();
+  private readonly lastPlayerPos = new THREE.Vector3();
   private readonly zeroVel = new THREE.Vector3();
 
   private readonly tmpFwd = new THREE.Vector3();
@@ -748,9 +749,26 @@ export class PredatorSystem {
   private playCue(p: PredatorEntity, minCooldown = 2.4, force = false): void {
     if (p.soundCooldown > 0) return;
     if (!force && this.globalAudioCooldown > 0) return;
-    this.sound.play(p.cfg.cue);
-    p.soundCooldown = minCooldown;
-    this.globalAudioCooldown = 0.65;
+
+    const dist = Math.hypot(
+      p.position.x - this.lastPlayerPos.x,
+      p.position.z - this.lastPlayerPos.z,
+    );
+    let vol: number;
+    let cooldown: number;
+    if (p.targetId !== 'player') {
+      if (dist > 28) return;
+      vol = Math.max(0.12, (1 - dist / 28) * 0.45);
+      cooldown = minCooldown * 2.2;
+    } else {
+      if (dist > 48) return;
+      vol = dist <= 16 ? 1.0 : Math.max(0.18, 1 - (dist - 16) / 32);
+      cooldown = minCooldown;
+    }
+
+    this.sound.play(p.cfg.cue, vol);
+    p.soundCooldown = cooldown;
+    this.globalAudioCooldown = p.targetId === 'player' ? 0.65 : 1.1;
   }
 
   private setState(
@@ -1013,6 +1031,9 @@ export class PredatorSystem {
 
     // Track smoothed per-target velocity for light pounce leading (ignore teleports)
     for (const t of targets) {
+      if (t.isPlayer) {
+        this.lastPlayerPos.copy(t.position);
+      }
       const prev = this.lastTargetPos.get(t.id);
       let vel = this.targetVel.get(t.id);
       if (!vel) {
@@ -1181,7 +1202,13 @@ export class PredatorSystem {
             }
           } else if (p.stateTimer >= p.cfg.alertDuration) {
             this.setState(p, 'chase');
-            this.playCue(p, 2.0);
+            const distToPlayer = Math.hypot(
+              p.position.x - this.lastPlayerPos.x,
+              p.position.z - this.lastPlayerPos.z,
+            );
+            if (p.targetId === 'player' || distToPlayer < 22) {
+              this.playCue(p, 2.0);
+            }
           }
           break;
         }
