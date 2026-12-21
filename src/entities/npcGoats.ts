@@ -28,6 +28,9 @@ interface FootprintSpec {
   maxTiltRad: number;
 }
 
+const isKidVariant = (variant: GoatVariant): boolean =>
+  variant === 'kid' || variant === 'golden_kid';
+
 const ADULT_GOAT_FOOTPRINT: FootprintSpec = {
   halfLen: 0.42,
   halfWid: 0.18,
@@ -230,8 +233,8 @@ export class NpcGoatSystem {
       motherId,
       isCliffPerch,
       pose: 'idle',
-      walkSpeed: variant === 'kid' ? 3.1 : 1.85 + Math.random() * 0.5,
-      health: variant === 'kid' ? 35 : 60,
+      walkSpeed: isKidVariant(variant) ? 3.1 : 1.85 + Math.random() * 0.5,
+      health: isKidVariant(variant) ? 35 : 60,
       hitFlashTimer: 0,
       fleeTimer: 0,
     };
@@ -409,7 +412,7 @@ export class NpcGoatSystem {
   }
 
   private alignGoatMesh(g: NpcGoat, dt: number, snap = false, extraY = 0): void {
-    const fp = g.variant === 'kid' ? KID_GOAT_FOOTPRINT : ADULT_GOAT_FOOTPRINT;
+    const fp = isKidVariant(g.variant) ? KID_GOAT_FOOTPRINT : ADULT_GOAT_FOOTPRINT;
     const { halfLen, halfWid, maxTiltRad } = fp;
 
     const sinY = Math.sin(g.yaw);
@@ -511,7 +514,7 @@ export class NpcGoatSystem {
     let best: NpcGoat | null = null;
     let bestDist = maxDist;
     for (const g of this.goats) {
-      if (g.variant === 'kid') continue;
+      if (isKidVariant(g.variant)) continue;
       if (g.cooldown > 0) continue;
       const horiz = Math.hypot(g.position.x - playerPos.x, g.position.z - playerPos.z);
       const dy = Math.abs(g.position.y - playerPos.y);
@@ -651,9 +654,9 @@ export class NpcGoatSystem {
       this.particles.emitDust(g.position);
       this.scene.remove(g.rig.group);
       this.goats.splice(idx, 1);
-      if (g.variant === 'kid') {
+      if (isKidVariant(g.variant)) {
         this.kidCount = Math.max(0, this.kidCount - 1);
-      } else {
+      } else if (g.variant === 'male' || g.variant === 'female') {
         this.respawnTimers.push({ variant: g.variant, timer: 25 });
       }
       return { hit: true, defeated: true, variant: g.variant };
@@ -669,7 +672,7 @@ export class NpcGoatSystem {
     let best: NpcGoat | null = null;
     let bestDist = Infinity;
     for (const g of this.goats) {
-      if (g.variant === 'kid') continue;
+      if (isKidVariant(g.variant)) continue;
       const d = Math.hypot(g.position.x - x, g.position.z - z);
       if (d < bestDist) {
         bestDist = d;
@@ -821,7 +824,7 @@ export class NpcGoatSystem {
       g.waitTimer = 0;
 
       const worldLimit = this.terrain.worldRadius - 6;
-      const fleeSpeed = g.variant === 'kid' ? 6.4 : 8.2;
+      const fleeSpeed = isKidVariant(g.variant) ? 6.4 : 8.2;
       const step = fleeSpeed * dt;
       const awayAngle =
         nearestThreat && nearestThreatDist > 0.01
@@ -910,7 +913,7 @@ export class NpcGoatSystem {
     }
 
     // Baby kids happily follow their mother
-    if (g.variant === 'kid' && g.motherId) {
+    if (isKidVariant(g.variant) && g.motherId) {
       const mom = this.goats.find((o) => o.id === g.motherId);
       if (mom) {
         const behindX = mom.position.x - Math.sin(mom.yaw) * 1.15 + Math.cos(mom.yaw) * 0.55;
@@ -1208,6 +1211,53 @@ export class NpcGoatSystem {
             ? 'goat_female'
             : 'goat_kid',
     }));
+  }
+
+  public getFemaleTargets(): Array<{
+    id: string;
+    x: number;
+    y: number;
+    z: number;
+    cooldown: number;
+  }> {
+    return this.goats
+      .filter((g) => g.variant === 'female')
+      .map((g) => ({
+        id: g.id,
+        x: g.position.x,
+        y: g.position.y,
+        z: g.position.z,
+        cooldown: g.cooldown,
+      }));
+  }
+
+  public triggerRivalMate(femaleId: string): boolean {
+    const female = this.goats.find((g) => g.id === femaleId && g.variant === 'female');
+    if (!female || female.cooldown > 0) return false;
+    if (this.active && this.active.npc === female) return false;
+
+    female.cooldown = MATE_COOLDOWN;
+    const birthCenter = new THREE.Vector3(female.position.x, female.position.y + 1.2, female.position.z);
+    this.particles.emitHearts(birthCenter, 12);
+
+    const distToPlayer = Math.hypot(
+      female.position.x - this.lastPlayerPos.x,
+      female.position.z - this.lastPlayerPos.z,
+    );
+    if (distToPlayer < 40) {
+      this.sound.play('kid_born', Math.max(0.18, (1 - distToPlayer / 40) * 0.65));
+    }
+
+    if (this.kidCount < MAX_KIDS) {
+      const sideX = Math.cos(female.yaw);
+      const sideZ = -Math.sin(female.yaw);
+      const kidX = female.position.x + sideX * 0.95;
+      const kidZ = female.position.z + sideZ * 0.95;
+      this.spawnGoat('golden_kid', kidX, kidZ, female.id, female.isCliffPerch, female.yaw);
+      this.kidCount++;
+    }
+
+    return true;
   }
 
   getEntitiesInfo(): Array<{

@@ -7,18 +7,20 @@ import { createGoatMesh } from './entities/goatModel';
 import { NpcGoatSystem } from './entities/npcGoats';
 import { PlayerController } from './entities/playerController';
 import { PredatorSystem } from './entities/predators';
+import { RivalGoatSystem } from './entities/rivalGoat';
 import { ParticleSystemImpl } from './fx/particles';
-import type {
-  CrowPhase,
-  DangerInfo,
-  GoatVariant,
-  InteractPrompt,
-  MinimapBlip,
-  PredatorAlertState,
-  PredatorKind,
-  PreyTarget,
-  ResourceNode,
-  WaterHole,
+import {
+  computeAlphaScore,
+  type CrowPhase,
+  type DangerInfo,
+  type GoatVariant,
+  type InteractPrompt,
+  type MinimapBlip,
+  type PredatorAlertState,
+  type PredatorKind,
+  type PreyTarget,
+  type ResourceNode,
+  type WaterHole,
 } from './types';
 import { HudController } from './ui/hud';
 import { buildEnvironment } from './world/environment';
@@ -36,7 +38,8 @@ export type TeleportTarget =
   | 'wolf'
   | 'lion'
   | 'bear'
-  | 'cliff';
+  | 'cliff'
+  | 'rival';
 
 export interface GoatSimDebugState {
   mode: GameMode;
@@ -136,6 +139,7 @@ export interface GoatSimDebugApi {
     isOnCliffForCrows: boolean;
     crows: Array<{ x: number; y: number; z: number; pose: CrowPose; perchedOnGoat: boolean }>;
   };
+  getRivalState(): ReturnType<RivalGoatSystem['getDebugInfo']>;
 }
 
 declare global {
@@ -189,9 +193,11 @@ export class GoatSimulatorGame {
   private readonly predators: PredatorSystem;
   private readonly crows: CrowSystem;
   private readonly npcGoats: NpcGoatSystem;
+  private readonly rival: RivalGoatSystem;
   private readonly hud: HudController;
 
   private mode: GameMode = 'title';
+  private peakElevation = 5;
   private rafId: number | null = null;
   private lastTimestamp = 0;
   private elapsed = 0;
@@ -257,6 +263,15 @@ export class GoatSimulatorGame {
       this.sound,
       this.particles,
     );
+    this.rival = new RivalGoatSystem(
+      this.scene,
+      this.terrain,
+      createGoatMesh,
+      this.sound,
+      this.particles,
+      this.resources,
+      this.npcGoats,
+    );
 
     this.hud = new HudController(hudRoot, {
       onStart: () => this.startGame(),
@@ -309,6 +324,7 @@ export class GoatSimulatorGame {
       renderAudioCue: (cue) => this.sound.renderCueOffline(cue),
       getLoadedAudioSamples: () => this.sound.ensureSamplesLoaded(),
       getCrowState: () => this.crows.getDebugInfo(),
+      getRivalState: () => this.rival.getDebugInfo(),
     };
 
     // Start main animation loop
@@ -341,6 +357,8 @@ export class GoatSimulatorGame {
     this.predators.reset();
     this.crows.reset();
     this.npcGoats.reset();
+    this.rival.reset();
+    this.peakElevation = 5;
     this.player.reset();
     this.player.teleportTo(
       this.terrain.spawnPoint.x,
@@ -376,10 +394,25 @@ export class GoatSimulatorGame {
   private handleInteract(): boolean {
     const pos = this.player.state.position;
 
-    // 1. Prioritize nearby NPC goat social interactions (head-butt / mate)
+    // 1. Prioritize nearby Golden Alpha Rival challenge, then NPC goat social interactions
     const activePhase = this.npcGoats.getActiveInteractionPhase();
     if (activePhase.type !== null) {
       return false;
+    }
+    const rivalPrompt = this.rival.getInteractPrompt(pos);
+    if (rivalPrompt) {
+      const playerHasAdvantage =
+        this.player.state.isRunning || this.player.state.mineralRushTimer > 0;
+      const clash = this.rival.challengeFromPlayer(pos, playerHasAdvantage);
+      if (clash.triggered) {
+        if (clash.playerWon) {
+          this.player.state.headbuttsWon += 1;
+        }
+        this.player.state.velocity.add(clash.playerKnockback);
+        this.cameraRig.addShake(clash.cameraShake);
+        this.hud.pushToast(clash.toast, clash.playerWon ? 'good' : 'danger');
+        return true;
+      }
     }
     if (this.npcGoats.tryStartInteraction(pos, true)) {
       return true;
@@ -460,6 +493,9 @@ export class GoatSimulatorGame {
 
   private buildInteractPrompt(): InteractPrompt {
     const pos = this.player.state.position;
+    const rivalPrompt = this.rival.getInteractPrompt(pos);
+    if (rivalPrompt) return rivalPrompt;
+
     const goatPrompt = this.npcGoats.findNearestGoatPrompt(pos);
     if (goatPrompt) return goatPrompt;
 
@@ -554,6 +590,17 @@ export class GoatSimulatorGame {
         playerActionState: 'idle',
         mode: 'title',
       });
+      this.rival.update(dt, {
+        mode: 'title',
+        playerPos: this.player.state.position,
+        playerOnCliff: false,
+        playerSprinting: false,
+        playerMineralRush: false,
+        playerScore: 0,
+        predators: [],
+        onClashPlayer: () => {},
+        onToast: () => {},
+      });
       this.player.rig.updateAnimation('idle', dt, 0);
       this.updateTitleCamera(dt);
       this.sound.setAmbient(clamp(this.player.state.position.y / 55, 0, 1), 0);
@@ -633,9 +680,23 @@ export class GoatSimulatorGame {
       }
 
       const onCliff = this.player.isOnSteepCliff();
+      const elevation = Math.max(0, this.player.state.position.y);
+      if (elevation > this.peakElevation) {
+        this.peakElevation = elevation;
+      }
+      const playerScore = computeAlphaScore({
+        grassEaten: this.player.state.grassEaten,
+        saltLicked: this.player.state.saltLicked,
+        waterDrunk: this.player.state.waterDrunk,
+        headbuttsWon: this.player.state.headbuttsWon,
+        kidsBorn: this.player.state.kidsBorn,
+        peakElevation: this.peakElevation,
+      });
+
       const playerBusyWithCrows =
         this.player.state.actionState === 'crow_fall' ||
         this.player.state.actionState === 'crow_eaten';
+      const rivalTarget = this.rival.getPreyTarget();
       const targets: PreyTarget[] = [
         {
           id: 'player',
@@ -643,6 +704,7 @@ export class GoatSimulatorGame {
           position: this.player.state.position,
           onCliff,
         },
+        ...(rivalTarget ? [rivalTarget] : []),
         ...this.npcGoats.getPreyTargets(),
       ];
       this.predators.update(dt, targets, {
@@ -656,6 +718,9 @@ export class GoatSimulatorGame {
           }
         },
         onAttackNpc: (goatId, damage, knockbackDir, sourceLabel) => {
+          if (goatId === 'rival_alpha') {
+            return this.rival.applyPredatorAttack(damage, knockbackDir, sourceLabel);
+          }
           const prevNpc = this.npcGoats.getPreyTargets().find((g) => g.id === goatId);
           const npcDist = prevNpc
             ? Math.hypot(
@@ -682,6 +747,35 @@ export class GoatSimulatorGame {
         },
       });
 
+      this.rival.update(dt, {
+        mode: 'playing',
+        playerPos: this.player.state.position,
+        playerOnCliff: onCliff,
+        playerSprinting: this.player.state.isRunning,
+        playerMineralRush: this.player.state.mineralRushTimer > 0,
+        playerScore,
+        predators: this.predators.getEntitiesInfo().map((p) => ({
+          kind: p.kind,
+          x: p.x,
+          y: p.y,
+          z: p.z,
+          state: p.state,
+          targetId: p.targetId,
+        })),
+        onClashPlayer: (res) => {
+          if (playerBusyWithCrows) return;
+          if (res.playerWon) {
+            this.player.state.headbuttsWon += 1;
+          }
+          this.player.state.velocity.add(res.playerKnockback);
+          this.cameraRig.addShake(res.cameraShake);
+          this.hud.pushToast(res.toast, res.playerWon ? 'good' : 'danger');
+        },
+        onToast: (msg, tone) => this.hud.pushToast(msg, tone ?? 'info'),
+      });
+      const rivalStatus = this.rival.getStatus(playerScore);
+      const rivalBlip = this.rival.getMinimapBlip();
+
       const lookUpCrows =
         crowStatus.phase === 'gathering' || crowStatus.phase === 'mesmerized';
       this.cameraRig.update(
@@ -702,9 +796,9 @@ export class GoatSimulatorGame {
         ...this.npcGoats.getMinimapBlips(),
         ...this.predators.getMinimapBlips(),
         ...this.crows.getMinimapBlips(),
+        ...(rivalBlip ? [rivalBlip] : []),
       ];
 
-      const elevation = Math.max(0, this.player.state.position.y);
       this.hud.update(
         this.player.state,
         prompt,
@@ -716,6 +810,7 @@ export class GoatSimulatorGame {
         this.terrain.worldRadius,
         this.cameraRig.getYaw(),
         crowStatus,
+        rivalStatus,
       );
 
       this.sound.setAmbient(
@@ -731,6 +826,7 @@ export class GoatSimulatorGame {
         this.hud.showGameOver(
           updateResult.causeOfDeath ?? 'Predator attack',
           this.player.state,
+          rivalStatus,
         );
       }
     } else {
@@ -744,6 +840,17 @@ export class GoatSimulatorGame {
         playerIsIdle: false,
         playerActionState: 'dead',
         mode: 'gameover',
+      });
+      this.rival.update(dt, {
+        mode: 'gameover',
+        playerPos: this.player.state.position,
+        playerOnCliff: false,
+        playerSprinting: false,
+        playerMineralRush: false,
+        playerScore: 0,
+        predators: [],
+        onClashPlayer: () => {},
+        onToast: () => {},
       });
       this.cameraRig.update(dt, this.player.state.position, false, 0, false);
       this.sound.setAmbient(clamp(this.player.state.position.y / 55, 0, 1), 0);
@@ -816,6 +923,18 @@ export class GoatSimulatorGame {
       // Place directly on the dramatic steep face looking into the rock wall / upward
       destX = cp.x;
       destZ = cp.z;
+      found = true;
+    } else if (target === 'rival') {
+      const rPos = this.rival.getPosition();
+      tx = rPos.x;
+      tz = rPos.z;
+      // Place ~3.6m away on the downhill/south side facing the gleaming Golden Alpha
+      const n = this.terrain.getNormalAt(tx, tz, this.tempNormal);
+      const dirLen = Math.hypot(n.x, n.z);
+      const ox = dirLen > 0.2 ? n.x / dirLen : 0;
+      const oz = dirLen > 0.2 ? n.z / dirLen : 1;
+      destX = tx + ox * 3.6;
+      destZ = tz + oz * 3.6;
       found = true;
     }
 
@@ -1099,7 +1218,14 @@ export class GoatSimulatorGame {
       measureObject('player', 'player_goat', this.player.rig.group, ADULT_GOAT_FOOTPRINT),
     );
 
-    // 2. NPC goats (including kids)
+    // 1b. Golden Alpha Rival goat
+    const rivalGroup = this.rival.getMeshGroup();
+    visited.add(rivalGroup);
+    entities.push(
+      measureObject('rival_alpha', 'goat_rival', rivalGroup, { halfLen: 0.44, halfWid: 0.19 }),
+    );
+
+    // 2. NPC goats (including kids & golden kids)
     const goatInfos = this.npcGoats.getEntitiesInfo();
     const usedGoatIds = new Set<string>();
     let fallbackGoatIdx = 0;
@@ -1122,7 +1248,9 @@ export class GoatSimulatorGame {
       const useMatch = matchedInfo !== null && bestDist < 0.25 ? matchedInfo : null;
       if (useMatch) usedGoatIds.add(useMatch.id);
 
-      const isKid = useMatch ? useMatch.variant === 'kid' : child.name === 'goat_kid';
+      const isKid = useMatch
+        ? useMatch.variant === 'kid' || useMatch.variant === 'golden_kid'
+        : child.name === 'goat_kid' || child.name === 'goat_golden_kid';
       const id = useMatch ? useMatch.id : `${child.name}_${fallbackGoatIdx++}`;
       const kind = useMatch ? `goat_${useMatch.variant}` : child.name;
       entities.push(

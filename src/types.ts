@@ -20,7 +20,7 @@ export interface TerrainQuery {
   readonly spawnPoint: { x: number; z: number };
 }
 
-export type GoatVariant = 'male' | 'female' | 'kid';
+export type GoatVariant = 'male' | 'female' | 'kid' | 'rival' | 'golden_kid';
 
 export type GoatPose =
   | 'idle'
@@ -133,7 +133,7 @@ export interface PlayerState {
 export type InteractPrompt = {
   label: string;
   key: string;
-  type: 'grass' | 'salt' | 'water' | 'goat_male' | 'goat_female';
+  type: 'grass' | 'salt' | 'water' | 'goat_male' | 'goat_female' | 'goat_rival';
   distance: number;
 } | null;
 
@@ -147,6 +147,7 @@ export interface MinimapBlip {
     | 'goat_male'
     | 'goat_female'
     | 'goat_kid'
+    | 'rival'
     | 'wolf'
     | 'lion'
     | 'bear'
@@ -209,6 +210,57 @@ export interface CrowPlayerOverride {
   mesmerizeProgress: number;
   leadCrowPos: THREE.Vector3;
   fallLaunchDir: THREE.Vector3 | null;
+}
+
+export type RivalDirective =
+  | 'flee_cliff'
+  | 'evade_crows'
+  | 'eat_grass'
+  | 'drink_water'
+  | 'lick_salt'
+  | 'court_nanny'
+  | 'headbutt_player'
+  | 'claim_summit';
+
+export type JevConnectionStatus = 'connecting' | 'live' | 'error';
+
+export interface RivalScoreStats {
+  grassEaten: number;
+  saltLicked: number;
+  waterDrunk: number;
+  headbuttsWon: number;
+  kidsBorn: number;
+  peakElevation: number;
+}
+
+export interface RivalStatus {
+  score: number;
+  playerScore: number;
+  health: number;
+  maxHealth: number;
+  directive: RivalDirective;
+  directiveLabel: string;
+  jevStatus: JevConnectionStatus;
+  lastLatencyMs: number | null;
+  totalJevCalls: number;
+  lastError: string | null;
+  knockedOut: boolean;
+  grassEaten: number;
+  saltLicked: number;
+  waterDrunk: number;
+  headbuttsWon: number;
+  kidsBorn: number;
+}
+
+export function computeAlphaScore(stats: RivalScoreStats): number {
+  return (
+    stats.grassEaten * 10 +
+    stats.saltLicked * 20 +
+    stats.waterDrunk * 15 +
+    stats.headbuttsWon * 35 +
+    stats.kidsBorn * 50 +
+    Math.floor(Math.max(0, stats.peakElevation - 5)) * 2
+  );
 }
 
 export interface WaterHole {

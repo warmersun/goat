@@ -430,41 +430,77 @@ function createHoofToeGeometry(): THREE.BufferGeometry {
 
 /**
  * Creates a procedural mountain goat mesh facing +Z, up +Y, hooves resting on y = 0.
- * Supports variants: 'male' (Billy), 'female' (Nanny), 'kid' (Baby goat).
+ * Supports variants: 'male' (Billy), 'female' (Nanny), 'kid' (Baby goat),
+ * 'rival' (Golden Alpha), 'golden_kid' (Golden offspring).
  */
 export function createGoatMesh(variant: GoatVariant): GoatRig {
-  const isMale = variant === 'male';
+  const isRival = variant === 'rival';
+  const isGoldenKid = variant === 'golden_kid';
+  const isMale = variant === 'male' || isRival;
   const isFemale = variant === 'female';
-  const isKid = variant === 'kid';
+  const isKid = variant === 'kid' || isGoldenKid;
 
   const root = new THREE.Group();
   root.name = `goat_${variant}`;
 
   // Variant overall scale and proportion tweaks
-  const overallScale = isKid ? 0.52 : isFemale ? 0.94 : 1.04;
+  const overallScale = isGoldenKid ? 0.54 : isKid ? 0.52 : isFemale ? 0.94 : isRival ? 1.07 : 1.04;
   const shoulderWidth = isMale ? 1.12 : isFemale ? 0.93 : 0.96;
   const bodyLengthScale = isKid ? 0.88 : isFemale ? 0.98 : 1.02;
   const headScale = isKid ? 1.28 : isFemale ? 0.93 : 1.04;
   const earScale = isKid ? 1.32 : isFemale ? 1.0 : 0.98;
 
   // Color palette (multiplied gently against creamy procedural wool map)
-  const coatPrimary = isFemale ? 0xf3e8d4 : isKid ? 0xffffff : 0xf5f1e8;
-  const coatCream = isFemale ? 0xe7d9c1 : isKid ? 0xf4ece0 : 0xe5dfd0;
-  const coatMane = isMale ? 0xfdfbf6 : isFemale ? 0xf4ebda : 0xffffff;
-  const coatUnder = isFemale ? 0xd6c7ae : isKid ? 0xe8dfd1 : 0xd2cbc0;
-  const hornColor = isKid ? 0x5c5149 : isMale ? 0x3b342e : 0x574b40;
+  const coatPrimary = isRival
+    ? 0xf4c542
+    : isGoldenKid
+      ? 0xfbe27a
+      : isFemale
+        ? 0xf3e8d4
+        : isKid
+          ? 0xffffff
+          : 0xf5f1e8;
+  const coatCream = isRival
+    ? 0xe3a82b
+    : isGoldenKid
+      ? 0xf0c94d
+      : isFemale
+        ? 0xe7d9c1
+        : isKid
+          ? 0xf4ece0
+          : 0xe5dfd0;
+  const coatMane = isRival
+    ? 0xffdf6e
+    : isGoldenKid
+      ? 0xfff0a8
+      : isMale
+        ? 0xfdfbf6
+        : isFemale
+          ? 0xf4ebda
+          : 0xffffff;
+  const coatUnder = isRival
+    ? 0xc98b1e
+    : isGoldenKid
+      ? 0xe2b63b
+      : isFemale
+        ? 0xd6c7ae
+        : isKid
+          ? 0xe8dfd1
+          : 0xd2cbc0;
+  const hornColor = isRival ? 0xb8860b : isKid ? 0x5c5149 : isMale ? 0x3b342e : 0x574b40;
+  const hornRidgeColor = isRival ? 0x4f3505 : 0x231d19;
   const hoofColor = 0x1e1a18;
   const snoutColor = isKid ? 0xe6b5b0 : 0x3a3230;
   const noseColor = 0x1b1616;
   const innerEarColor = 0xe6a7a3;
-  const eyeIrisColor = 0xc99a3b;
+  const eyeIrisColor = isRival ? 0xffb703 : 0xc99a3b;
   const pupilColor = 0x0e0b0a;
   const tongueColor = 0xef6c86;
 
   const woolTex = getWoolTextures();
   const hornTex = getHornTextures();
 
-  // Materials — matte soft alpine wool (zero plastic shine!) & weathered ridged horns
+  // Materials — matte soft alpine wool (subtle warm metallic sheen for Golden Alpha!)
   const flashEntries: FlashEntry[] = [];
   const makeMat = (
     color: number,
@@ -489,52 +525,55 @@ export function createGoatMesh(variant: GoatVariant): GoatRig {
     return mat;
   };
 
-  const woolMat = makeMat(coatPrimary, 0.94, 0.0, true, {
+  const woolRough = isRival ? 0.74 : 0.94;
+  const woolMetal = isRival ? 0.14 : 0.0;
+
+  const woolMat = makeMat(coatPrimary, woolRough, woolMetal, true, {
     map: woolTex.map,
     bumpMap: woolTex.bumpMap,
     bumpScale: 0.032,
   });
-  const woolCreamMat = makeMat(coatCream, 0.95, 0.0, true, {
+  const woolCreamMat = makeMat(coatCream, isRival ? 0.74 : 0.95, woolMetal, true, {
     map: woolTex.map,
     bumpMap: woolTex.bumpMap,
     bumpScale: 0.036,
   });
-  const maneMat = makeMat(coatMane, 0.96, 0.0, true, {
+  const maneMat = makeMat(coatMane, isRival ? 0.74 : 0.96, woolMetal, true, {
     map: woolTex.map,
     bumpMap: woolTex.bumpMap,
     bumpScale: 0.044,
   });
-  const underMat = makeMat(coatUnder, 0.96, 0.0, true, {
+  const underMat = makeMat(coatUnder, isRival ? 0.74 : 0.96, woolMetal, true, {
     map: woolTex.map,
     bumpMap: woolTex.bumpMap,
     bumpScale: 0.028,
   });
-  const legCoatMat = makeMat(coatPrimary, 0.93, 0.0, true, {
+  const legCoatMat = makeMat(coatPrimary, isRival ? 0.74 : 0.93, woolMetal, true, {
     map: woolTex.map,
     bumpMap: woolTex.bumpMap,
     bumpScale: 0.024,
   });
-  const headWoolMat = makeMat(coatPrimary, 0.93, 0.0, true, {
+  const headWoolMat = makeMat(coatPrimary, isRival ? 0.74 : 0.93, woolMetal, true, {
     map: woolTex.map,
     bumpMap: woolTex.bumpMap,
     bumpScale: 0.02,
   });
-  const earOuterMat = makeMat(coatCream, 0.94, 0.0, true, {
+  const earOuterMat = makeMat(coatCream, isRival ? 0.74 : 0.94, woolMetal, true, {
     map: woolTex.map,
     bumpMap: woolTex.bumpMap,
     bumpScale: 0.018,
   });
-  const hornMat = makeMat(hornColor, 0.65, 0.04, false, {
+  const hornMat = makeMat(hornColor, isRival ? 0.42 : 0.65, isRival ? 0.55 : 0.04, false, {
     map: hornTex.map,
     bumpMap: hornTex.bumpMap,
     bumpScale: 0.026,
   });
-  const hornRidgeMat = makeMat(0x231d19, 0.68, 0.04, false);
+  const hornRidgeMat = makeMat(hornRidgeColor, 0.68, isRival ? 0.25 : 0.04, false);
   const hoofMat = makeMat(hoofColor, 0.48, 0.06, false);
   const snoutMat = makeMat(snoutColor, 0.84, 0.0);
   const noseMat = makeMat(noseColor, 0.46, 0.04, false);
   const innerEarMat = makeMat(innerEarColor, 0.84, 0.0);
-  const browMat = makeMat(coatUnder, 0.95, 0.0, true, {
+  const browMat = makeMat(coatUnder, isRival ? 0.74 : 0.95, woolMetal, true, {
     map: woolTex.map,
     bumpMap: woolTex.bumpMap,
     bumpScale: 0.022,

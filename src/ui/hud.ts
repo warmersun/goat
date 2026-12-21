@@ -5,6 +5,7 @@ import type {
   MinimapBlip,
   PlayerState,
   PredatorKind,
+  RivalStatus,
 } from '../types';
 
 export interface HudCallbacks {
@@ -366,6 +367,230 @@ const SCOPED_CSS = `
 .minimap-compass {
   display: none;
 }
+
+.hud-right {
+  gap: 8px;
+}
+
+/* Alpha Rivalry Duel Card */
+.alpha-duel {
+  width: 210px;
+  padding: 8px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-color: rgba(253, 224, 71, 0.28);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.alpha-duel.hidden {
+  display: none;
+}
+
+.alpha-duel.rival-leading {
+  border-color: rgba(250, 204, 21, 0.56);
+  box-shadow: 0 10px 28px rgba(4, 10, 18, 0.45), 0 0 14px rgba(250, 204, 21, 0.16);
+}
+
+.alpha-duel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.alpha-duel-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: rgba(226, 240, 255, 0.76);
+  white-space: nowrap;
+  transition: color 0.18s ease, text-shadow 0.18s ease;
+}
+
+.alpha-duel-side.leading {
+  color: #fde047;
+  text-shadow: 0 0 10px rgba(250, 204, 21, 0.58);
+}
+
+.alpha-duel-side.rival.knocked-out {
+  opacity: 0.55;
+}
+
+.alpha-duel-vs {
+  font-size: 9px;
+  font-weight: 700;
+  color: rgba(226, 240, 255, 0.38);
+  text-transform: uppercase;
+}
+
+.alpha-duel-bar {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  display: flex;
+}
+
+.alpha-duel-bar::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.32);
+  transform: translateX(-0.5px);
+  pointer-events: none;
+}
+
+.alpha-duel-fill-player {
+  height: 100%;
+  width: 50%;
+  background: linear-gradient(90deg, #06b6d4, #34d399);
+  transition: width 0.2s ease;
+}
+
+.alpha-duel-fill-rival {
+  height: 100%;
+  width: 50%;
+  background: linear-gradient(90deg, #f59e0b, #fde047);
+  transition: width 0.2s ease;
+}
+
+.alpha-duel-jev {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: rgba(226, 240, 255, 0.82);
+}
+
+.jev-status-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.jev-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #fbbf24;
+}
+
+.jev-dot.live {
+  background: #4ade80;
+  box-shadow: 0 0 7px rgba(74, 222, 128, 0.9);
+}
+
+.jev-dot.connecting {
+  background: #fbbf24;
+  box-shadow: 0 0 7px rgba(251, 191, 36, 0.85);
+  animation: jev-dot-pulse 0.85s ease-in-out infinite alternate;
+}
+
+.jev-dot.error {
+  background: #f87171;
+  box-shadow: 0 0 7px rgba(248, 113, 113, 0.9);
+}
+
+@keyframes jev-dot-pulse {
+  from { opacity: 0.45; transform: scale(0.85); }
+  to { opacity: 1; transform: scale(1.18); }
+}
+
+.jev-directive {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.jev-directive.error {
+  color: #fca5a5;
+}
+
+.jev-latency {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: rgba(186, 230, 253, 0.72);
+}
+
+/* Golden Rival interact prompt & title chip */
+.interact-prompt.type-goat_rival {
+  border-color: rgba(253, 224, 71, 0.56);
+}
+
+.interact-prompt.type-goat_rival .interact-key {
+  background: #fde047;
+  color: #422006;
+}
+
+.feature-chip.rival-chip {
+  background: rgba(161, 98, 7, 0.28);
+  border-color: rgba(253, 224, 71, 0.42);
+  color: #fef08a;
+}
+
+/* Game Over Alpha Rivalry Verdict */
+.overlay-card .gameover-cause {
+  margin: 0 0 10px;
+}
+
+.gameover-rivalry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0 auto 16px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f8fafc;
+}
+
+.gameover-rivalry.hidden {
+  display: none;
+}
+
+.gameover-rivalry.win {
+  background: rgba(234, 179, 8, 0.18);
+  border-color: rgba(253, 224, 71, 0.58);
+  color: #fef08a;
+  box-shadow: 0 0 18px rgba(250, 204, 21, 0.16);
+}
+
+.gameover-rivalry.loss {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.44);
+  color: #fde68a;
+}
+
+.gameover-rivalry.tie {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(125, 211, 252, 0.44);
+  color: #e0f2fe;
+}
 `;
 
 function clamp01(v: number): number {
@@ -435,6 +660,18 @@ export class HudController {
   private readonly statTime: HTMLSpanElement;
   private readonly muteBtn: HTMLButtonElement;
 
+  // Alpha Rivalry Duel Card
+  private readonly alphaDuelEl: HTMLDivElement;
+  private readonly duelPlayerSide: HTMLSpanElement;
+  private readonly duelRivalSide: HTMLSpanElement;
+  private readonly duelPlayerScore: HTMLSpanElement;
+  private readonly duelRivalScore: HTMLSpanElement;
+  private readonly duelPlayerFill: HTMLDivElement;
+  private readonly duelRivalFill: HTMLDivElement;
+  private readonly jevDotEl: HTMLSpanElement;
+  private readonly jevDirectiveEl: HTMLSpanElement;
+  private readonly jevLatencyEl: HTMLSpanElement;
+
   // Light-touch Sky Cardinal
   private readonly skyCardinalEl: HTMLDivElement;
   private lastSkyCardinal = '';
@@ -455,6 +692,7 @@ export class HudController {
 
   // Game Over
   private readonly gameOverCauseEl: HTMLParagraphElement;
+  private readonly gameOverRivalryEl: HTMLDivElement;
   private readonly goTimeEl: HTMLSpanElement;
   private readonly goGrassEl: HTMLSpanElement;
   private readonly goSaltEl: HTMLSpanElement;
@@ -608,6 +846,24 @@ export class HudController {
         <span class="muted-icon">🔊</span>
         <span class="muted-text">Sound On</span>
       </button>
+      <div class="alpha-duel glass-panel hidden">
+        <div class="alpha-duel-header">
+          <span class="alpha-duel-side player">👑 YOU <span data-duel="player-score">0</span></span>
+          <span class="alpha-duel-vs">vs</span>
+          <span class="alpha-duel-side rival">α ALPHA <span data-duel="rival-score">0</span></span>
+        </div>
+        <div class="alpha-duel-bar">
+          <div class="alpha-duel-fill-player"></div>
+          <div class="alpha-duel-fill-rival"></div>
+        </div>
+        <div class="alpha-duel-jev">
+          <span class="jev-status-left">
+            <span class="jev-dot connecting"></span>
+            <span class="jev-directive">Jev · Connecting</span>
+          </span>
+          <span class="jev-latency"></span>
+        </div>
+      </div>
       <div class="hud-stats glass-panel">
         <span class="stat-label">🌿 Grass Eaten</span><span class="stat-val" data-stat="grass">0</span>
         <span class="stat-label">💎 Salt Licked</span><span class="stat-val" data-stat="salt">0</span>
@@ -630,6 +886,16 @@ export class HudController {
     this.hudLayerEl.appendChild(rightCol);
 
     this.muteBtn = rightCol.querySelector('.mute-btn') as HTMLButtonElement;
+    this.alphaDuelEl = rightCol.querySelector('.alpha-duel') as HTMLDivElement;
+    this.duelPlayerSide = this.alphaDuelEl.querySelector('.alpha-duel-side.player') as HTMLSpanElement;
+    this.duelRivalSide = this.alphaDuelEl.querySelector('.alpha-duel-side.rival') as HTMLSpanElement;
+    this.duelPlayerScore = this.alphaDuelEl.querySelector('[data-duel="player-score"]') as HTMLSpanElement;
+    this.duelRivalScore = this.alphaDuelEl.querySelector('[data-duel="rival-score"]') as HTMLSpanElement;
+    this.duelPlayerFill = this.alphaDuelEl.querySelector('.alpha-duel-fill-player') as HTMLDivElement;
+    this.duelRivalFill = this.alphaDuelEl.querySelector('.alpha-duel-fill-rival') as HTMLDivElement;
+    this.jevDotEl = this.alphaDuelEl.querySelector('.jev-dot') as HTMLSpanElement;
+    this.jevDirectiveEl = this.alphaDuelEl.querySelector('.jev-directive') as HTMLSpanElement;
+    this.jevLatencyEl = this.alphaDuelEl.querySelector('.jev-latency') as HTMLSpanElement;
     this.statGrass = rightCol.querySelector('[data-stat="grass"]') as HTMLSpanElement;
     this.statSalt = rightCol.querySelector('[data-stat="salt"]') as HTMLSpanElement;
     this.statWater = rightCol.querySelector('[data-stat="water"]') as HTMLSpanElement;
@@ -697,6 +963,7 @@ export class HudController {
           <span class="feature-chip">🌿 Grass, 💎 Salt &amp; 💧 Water</span>
           <span class="feature-chip">🐺 Wolf Packs &amp; Cliff Lions</span>
           <span class="feature-chip">💥 Head-Butts &amp; Baby Kids</span>
+          <span class="feature-chip rival-chip">👑 Jev AI Golden Rival</span>
         </div>
         <div class="controls-grid">
           <div class="controls-item"><span class="kbd">WASD</span><span>Move &amp; climb</span></div>
@@ -723,6 +990,7 @@ export class HudController {
         <div class="title-eyebrow" style="color:#fca5a5;">Run Ended</div>
         <h2 class="gameover-heading">Fallen on the Peak</h2>
         <p class="gameover-cause">Claimed by the mountain.</p>
+        <div class="gameover-rivalry hidden"></div>
         <div class="gameover-stats">
           <div class="gameover-stat">
             <span class="gameover-stat-label">⏱ Survival Time</span>
@@ -754,6 +1022,7 @@ export class HudController {
     `;
     this.root.appendChild(this.gameOverOverlayEl);
     this.gameOverCauseEl = this.gameOverOverlayEl.querySelector('.gameover-cause') as HTMLParagraphElement;
+    this.gameOverRivalryEl = this.gameOverOverlayEl.querySelector('.gameover-rivalry') as HTMLDivElement;
     this.goTimeEl = this.gameOverOverlayEl.querySelector('[data-go="time"]') as HTMLSpanElement;
     this.goGrassEl = this.gameOverOverlayEl.querySelector('[data-go="grass"]') as HTMLSpanElement;
     this.goSaltEl = this.gameOverOverlayEl.querySelector('[data-go="salt"]') as HTMLSpanElement;
@@ -808,7 +1077,7 @@ export class HudController {
     this.hudLayerEl.classList.remove('hidden');
   }
 
-  public showGameOver(cause: string, player: PlayerState): void {
+  public showGameOver(cause: string, player: PlayerState, rivalStatus?: RivalStatus): void {
     this.titleOverlayEl.classList.add('hidden');
     this.hudLayerEl.classList.add('hidden');
     this.gameOverOverlayEl.classList.remove('hidden');
@@ -816,6 +1085,23 @@ export class HudController {
     this.vignetteEl.classList.remove('active', 'crow-dizzy');
 
     this.gameOverCauseEl.textContent = cause || 'The alpine wilderness proved too harsh.';
+    if (rivalStatus) {
+      const pScore = Math.max(0, Math.round(rivalStatus.playerScore));
+      const rScore = Math.max(0, Math.round(rivalStatus.score));
+      if (pScore > rScore) {
+        this.gameOverRivalryEl.className = 'gameover-rivalry win';
+        this.gameOverRivalryEl.textContent = `👑 You beat the Golden Alpha (${pScore} vs ${rScore})!`;
+      } else if (rScore > pScore) {
+        this.gameOverRivalryEl.className = 'gameover-rivalry loss';
+        this.gameOverRivalryEl.textContent = `α Golden Alpha kept the crown (${rScore} vs ${pScore}).`;
+      } else {
+        this.gameOverRivalryEl.className = 'gameover-rivalry tie';
+        this.gameOverRivalryEl.textContent = `⚔ Crown tied with Golden Alpha (${pScore} vs ${rScore}).`;
+      }
+    } else {
+      this.gameOverRivalryEl.className = 'gameover-rivalry hidden';
+      this.gameOverRivalryEl.textContent = '';
+    }
     this.goTimeEl.textContent = formatTime(player.survivalTime);
     this.goGrassEl.textContent = String(player.grassEaten);
     this.goSaltEl.textContent = String(player.saltLicked);
@@ -866,6 +1152,7 @@ export class HudController {
     worldRadius: number,
     cameraYaw?: number,
     crowStatus?: CrowStatus,
+    rivalStatus?: RivalStatus,
   ): void {
     const now = performance.now();
     const dt = Math.min(0.1, Math.max(0, (now - this.lastPerfNow) / 1000));
@@ -928,7 +1215,8 @@ export class HudController {
       this.cliffGripTextEl.textContent = 'CLIFF GRIP · Wolves & Bears Blocked (Watch for Lions!)';
     }
 
-    // 3. Stats
+    // 3. Alpha Rivalry Duel Card & Stats
+    this.updateAlphaDuel(rivalStatus);
     this.statGrass.textContent = String(player.grassEaten);
     this.statSalt.textContent = String(player.saltLicked);
     this.statWater.textContent = String(player.waterDrunk);
@@ -956,6 +1244,44 @@ export class HudController {
     const headingDeg = (((headingRad * 180) / Math.PI) % 360 + 360) % 360;
     this.updateSkyCardinal(headingDeg);
     this.drawMinimap(player, blips, worldRadius, headingRad);
+  }
+
+  private updateAlphaDuel(rivalStatus?: RivalStatus): void {
+    if (!rivalStatus) {
+      this.alphaDuelEl.classList.add('hidden');
+      return;
+    }
+
+    this.alphaDuelEl.classList.remove('hidden');
+    const pScore = Math.max(0, Math.round(rivalStatus.playerScore));
+    const rScore = Math.max(0, Math.round(rivalStatus.score));
+
+    this.duelPlayerScore.textContent = String(pScore);
+    this.duelRivalScore.textContent = String(rScore);
+    this.duelPlayerSide.classList.toggle('leading', pScore > rScore);
+    this.duelRivalSide.classList.toggle('leading', rScore > pScore);
+    this.duelRivalSide.classList.toggle('knocked-out', rivalStatus.knockedOut);
+    this.alphaDuelEl.classList.toggle('rival-leading', rScore > pScore);
+
+    const total = pScore + rScore;
+    const playerPct =
+      total === 0 ? 50 : Math.max(6, Math.min(94, (pScore / total) * 100));
+    this.duelPlayerFill.style.width = `${playerPct.toFixed(1)}%`;
+    this.duelRivalFill.style.width = `${(100 - playerPct).toFixed(1)}%`;
+
+    this.jevDotEl.className = `jev-dot ${rivalStatus.jevStatus}`;
+    const isError = rivalStatus.jevStatus === 'error';
+    this.jevDirectiveEl.classList.toggle('error', isError);
+    if (isError) {
+      this.jevDirectiveEl.textContent = 'Jev · Offline';
+      this.jevLatencyEl.textContent = '';
+    } else {
+      const label = rivalStatus.directiveLabel || (rivalStatus.jevStatus === 'connecting' ? 'Connecting' : 'Active');
+      this.jevDirectiveEl.textContent = `Jev · ${label}`;
+      this.jevLatencyEl.textContent =
+        rivalStatus.lastLatencyMs !== null ? `${Math.round(rivalStatus.lastLatencyMs)}ms` : '';
+    }
+    this.alphaDuelEl.title = rivalStatus.lastError ?? '';
   }
 
   private updateSkyCardinal(headingDeg: number): void {
@@ -1240,6 +1566,42 @@ export class HudController {
       ctx.lineTo(bx + 1.2, by + 0.7);
       ctx.lineTo(bx + 3.6, by - 1.1);
       ctx.stroke();
+    }
+
+    // Golden Alpha Rival (gleaming 4-point star/diamond ON TOP of regular goats)
+    for (const blip of blips) {
+      if (blip.kind !== 'rival') continue;
+      const [bx, by] = mapPoint(blip.x, blip.z);
+
+      // Subtle pulsing halo ring
+      ctx.save();
+      ctx.strokeStyle = `rgba(250, 204, 21, ${(0.32 + pulse * 0.45).toFixed(2)})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(bx, by, 5.8 + pulse * 2.4, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 4-point star / diamond
+      const outer = 5.6;
+      const inner = 2.0;
+      ctx.shadowColor = 'rgba(250, 204, 21, 0.85)';
+      ctx.shadowBlur = 5;
+      ctx.fillStyle = '#facc15';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(bx, by - outer);
+      ctx.lineTo(bx + inner, by - inner);
+      ctx.lineTo(bx + outer, by);
+      ctx.lineTo(bx + inner, by + inner);
+      ctx.lineTo(bx, by + outer);
+      ctx.lineTo(bx - inner, by + inner);
+      ctx.lineTo(bx - outer, by);
+      ctx.lineTo(bx - inner, by - inner);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Player heading cone & chevron arrow (rotated relative to heading-up radar!)
