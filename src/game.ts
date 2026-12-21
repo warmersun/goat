@@ -23,6 +23,7 @@ import {
   type WaterHole,
 } from './types';
 import { HudController } from './ui/hud';
+import type { VitalWarningSnapshot } from './ui/vitalWarnings';
 import { buildEnvironment } from './world/environment';
 import { ResourceSystem } from './world/resources';
 import { TerrainSystem, WATER_HOLES } from './world/terrain';
@@ -140,6 +141,17 @@ export interface GoatSimDebugApi {
     crows: Array<{ x: number; y: number; z: number; pose: CrowPose; perchedOnGoat: boolean }>;
   };
   getRivalState(): ReturnType<RivalGoatSystem['getDebugInfo']>;
+  setVitalsForTest(
+    vitals: Partial<{
+      health: number;
+      hunger: number;
+      water: number;
+      salt: number;
+      saltThirst: number;
+      mineralRushTimer: number;
+    }>,
+  ): void;
+  getVitalWarnings(): VitalWarningSnapshot;
 }
 
 declare global {
@@ -325,6 +337,8 @@ export class GoatSimulatorGame {
       getLoadedAudioSamples: () => this.sound.ensureSamplesLoaded(),
       getCrowState: () => this.crows.getDebugInfo(),
       getRivalState: () => this.rival.getDebugInfo(),
+      setVitalsForTest: (vitals) => this.setVitalsForTest(vitals),
+      getVitalWarnings: () => this.hud.getVitalWarnings(),
     };
 
     // Start main animation loop
@@ -1027,6 +1041,37 @@ export class GoatSimulatorGame {
       playerDist: Math.hypot(bestPlayer.x - nearest.x, bestPlayer.z - nearest.z),
       npcDist: Math.hypot(bestNpc.x - nearest.x, bestNpc.z - nearest.z),
     };
+  }
+
+  private setVitalsForTest(
+    vitals: Partial<{
+      health: number;
+      hunger: number;
+      water: number;
+      salt: number;
+      saltThirst: number;
+      mineralRushTimer: number;
+    }>,
+  ): void {
+    const s = this.player.state;
+    if (typeof vitals.health === 'number' && Number.isFinite(vitals.health)) {
+      s.health = clamp(vitals.health, 0, s.maxHealth);
+    }
+    if (typeof vitals.hunger === 'number' && Number.isFinite(vitals.hunger)) {
+      s.hunger = clamp(vitals.hunger, 0, s.maxHunger);
+    }
+    if (typeof vitals.water === 'number' && Number.isFinite(vitals.water)) {
+      s.water = clamp(vitals.water, 0, s.maxWater);
+    }
+    if (typeof vitals.salt === 'number' && Number.isFinite(vitals.salt)) {
+      s.salt = clamp(vitals.salt, 0, s.maxSalt);
+    }
+    if (typeof vitals.saltThirst === 'number' && Number.isFinite(vitals.saltThirst)) {
+      s.saltThirst = clamp(vitals.saltThirst, 0, 100);
+    }
+    if (typeof vitals.mineralRushTimer === 'number' && Number.isFinite(vitals.mineralRushTimer)) {
+      s.mineralRushTimer = Math.max(0, vitals.mineralRushTimer);
+    }
   }
 
   private getDebugState(): GoatSimDebugState {

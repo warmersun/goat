@@ -7,6 +7,7 @@ import type {
   PredatorKind,
   RivalStatus,
 } from '../types';
+import { VitalWarningOverlay, type VitalWarningSnapshot } from './vitalWarnings';
 
 export interface HudCallbacks {
   onStart: () => void;
@@ -33,6 +34,7 @@ const SCOPED_CSS = `
   flex-direction: column;
   gap: 10px;
   pointer-events: none;
+  z-index: 3;
 }
 
 .hud-left .hud-vitals,
@@ -358,10 +360,12 @@ const SCOPED_CSS = `
   user-select: none;
   opacity: 0;
   transition: opacity 0.14s ease;
+  z-index: 3;
 }
 
 .predator-warning {
   top: 52px;
+  z-index: 3;
 }
 
 .minimap-compass {
@@ -370,6 +374,7 @@ const SCOPED_CSS = `
 
 .hud-right {
   gap: 8px;
+  z-index: 3;
 }
 
 /* Alpha Rivalry Duel Card */
@@ -624,6 +629,7 @@ export class HudController {
   // Root layers
   private readonly vignetteEl: HTMLDivElement;
   private readonly hudLayerEl: HTMLDivElement;
+  private readonly vitalWarnings: VitalWarningOverlay;
   private readonly titleOverlayEl: HTMLDivElement;
   private readonly gameOverOverlayEl: HTMLDivElement;
 
@@ -731,6 +737,8 @@ export class HudController {
     this.hudLayerEl = document.createElement('div');
     this.hudLayerEl.className = 'hud-layer hidden';
     this.root.appendChild(this.hudLayerEl);
+
+    this.vitalWarnings = new VitalWarningOverlay(this.hudLayerEl);
 
     // Top-left column: Vitals + Slope / Elevation & Cliff-Grip telemetry
     const leftCol = document.createElement('div');
@@ -1063,6 +1071,7 @@ export class HudController {
 
   public showTitle(): void {
     this.clearToasts();
+    this.vitalWarnings.reset();
     this.titleOverlayEl.classList.remove('hidden');
     this.gameOverOverlayEl.classList.add('hidden');
     this.hudLayerEl.classList.add('hidden');
@@ -1072,12 +1081,14 @@ export class HudController {
 
   public showPlaying(): void {
     this.clearToasts();
+    this.vitalWarnings.reset();
     this.titleOverlayEl.classList.add('hidden');
     this.gameOverOverlayEl.classList.add('hidden');
     this.hudLayerEl.classList.remove('hidden');
   }
 
   public showGameOver(cause: string, player: PlayerState, rivalStatus?: RivalStatus): void {
+    this.vitalWarnings.reset();
     this.titleOverlayEl.classList.add('hidden');
     this.hudLayerEl.classList.add('hidden');
     this.gameOverOverlayEl.classList.remove('hidden');
@@ -1235,6 +1246,9 @@ export class HudController {
 
     // 5. Predator Warning & Danger Vignette (plus Crow Hazard / Dizzy cues)
     this.updateDanger(danger, healthRatio, crowStatus);
+
+    // 5b. Low-vital screen-edge warning overlays
+    this.vitalWarnings.update(player, dt);
 
     // 6. Sky Compass & Rotating Heading-Up Minimap
     const activeYaw = cameraYaw ?? player.yaw;
@@ -1673,12 +1687,17 @@ export class HudController {
     ctx.restore();
   }
 
+  public getVitalWarnings(): VitalWarningSnapshot {
+    return this.vitalWarnings.getSnapshot();
+  }
+
   public dispose(): void {
     this.playBtn.removeEventListener('click', this.onPlayClick);
     this.restartBtn.removeEventListener('click', this.onRestartClick);
     this.muteBtn.removeEventListener('click', this.onMuteClick);
 
     this.clearToasts();
+    this.vitalWarnings.dispose();
     this.styleEl.remove();
     this.root.innerHTML = '';
   }
