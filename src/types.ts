@@ -20,6 +20,33 @@ export interface TerrainQuery {
   readonly spawnPoint: { x: number; z: number };
 }
 
+export interface ObstaclePenetrationResult {
+  penetrated: boolean;
+  maxDepth: number;
+  obstacleId: string | null;
+}
+
+export interface ObstacleQuery {
+  resolveHorizontal(
+    pos: THREE.Vector3,
+    entityRadius: number,
+    entityHeight: number,
+    outPushNormal?: THREE.Vector3,
+  ): boolean;
+  isInsideAny(x: number, y: number, z: number, margin: number): boolean;
+  checkEntityPenetration(
+    pos: THREE.Vector3,
+    entityRadius: number,
+    entityHeight: number,
+  ): ObstaclePenetrationResult;
+  getNearestObstacle(
+    x: number,
+    z: number,
+    kind?: 'buttress' | 'boulder' | 'tree',
+  ): { id: string; kind: 'buttress' | 'boulder' | 'tree'; x: number; z: number; radius: number; maxY: number } | null;
+  getCount(): number;
+}
+
 export type GoatVariant = 'male' | 'female' | 'kid' | 'rival' | 'golden_kid';
 
 export type GoatPose =

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { TerrainQuery } from '../types';
 
+import { ObstacleSystem } from './obstacles';
 import { WATER_HOLES } from './terrain';
 
 function isNearAnyWaterHole(x: number, z: number, margin: number): boolean {
@@ -684,10 +685,15 @@ function injectWindSway(
 export function buildEnvironment(
   scene: THREE.Scene,
   terrain: TerrainQuery,
-): { group: THREE.Group; update(dt: number, elapsed: number, focusPos?: THREE.Vector3): void } {
+): {
+  group: THREE.Group;
+  obstacles: ObstacleSystem;
+  update(dt: number, elapsed: number, focusPos?: THREE.Vector3): void;
+} {
   const group = new THREE.Group();
   group.name = 'alpine-environment';
   scene.add(group);
+  const obstacles = new ObstacleSystem();
 
   const rng = createRng(20260419);
 
@@ -801,6 +807,14 @@ export function buildEnvironment(
     tree.scale.setScalar(treeScale);
     tree.rotation.y = rng() * Math.PI * 2;
     treeGroup.add(tree);
+    obstacles.addTreeTrunk(
+      `tree_${placedTrees.length}`,
+      x,
+      z,
+      0.34 * treeScale,
+      h - 0.4,
+      h + 5.0 * treeScale,
+    );
     placedTrees.push({ x, z, r: minSpacing });
   }
 
@@ -847,9 +861,10 @@ export function buildEnvironment(
   buttressSpecs.forEach((b, i) => {
     const mesh = createButtressMesh(i % 2 === 0 ? buttressMat : buttressDarkMat, b.h, b.w, b.d, i * 1.9 + 0.5);
     const groundY = terrain.getHeightAt(b.x, b.z);
-    mesh.position.set(b.x, groundY + b.h * 0.28 - 2.0, b.z);
+    mesh.position.set(b.x, groundY + b.h * 0.28 - 3.5, b.z);
     mesh.rotation.set(b.tiltX, rng() * Math.PI, b.tiltZ);
     group.add(mesh);
+    obstacles.addFromMesh(`buttress_${i}`, 'buttress', mesh);
   });
 
   // 5. Rugged textured granite boulders with top-facing moss/frost tint
@@ -891,6 +906,7 @@ export function buildEnvironment(
   const boulderGroup = new THREE.Group();
   boulderGroup.name = 'alpine-boulders';
   group.add(boulderGroup);
+  let boulderIdx = 0;
 
   for (let i = 0; i < 65; i++) {
     const isNearCliff = i < 28;
@@ -913,6 +929,7 @@ export function buildEnvironment(
     bMesh.castShadow = true;
     bMesh.receiveShadow = true;
     boulderGroup.add(bMesh);
+    obstacles.addFromMesh(`boulder_${boulderIdx++}`, 'boulder', bMesh);
   }
 
   // Water hole shoreline stones (grounded smoothly on gentle banks only)
@@ -947,6 +964,7 @@ export function buildEnvironment(
       bMesh.castShadow = true;
       bMesh.receiveShadow = true;
       boulderGroup.add(bMesh);
+      obstacles.addFromMesh(`boulder_${boulderIdx++}`, 'boulder', bMesh);
     }
   }
 
@@ -1182,6 +1200,7 @@ export function buildEnvironment(
 
   return {
     group,
+    obstacles,
     update(_dt: number, elapsed: number, focusPos?: THREE.Vector3) {
       pondUniforms.uTime.value = elapsed;
       windTime.value = elapsed;

@@ -25,6 +25,7 @@ import {
 import { HudController } from './ui/hud';
 import type { VitalWarningSnapshot } from './ui/vitalWarnings';
 import { buildEnvironment } from './world/environment';
+import { ObstacleSystem } from './world/obstacles';
 import { ResourceSystem } from './world/resources';
 import { TerrainSystem, WATER_HOLES } from './world/terrain';
 
@@ -40,7 +41,9 @@ export type TeleportTarget =
   | 'lion'
   | 'bear'
   | 'cliff'
-  | 'rival';
+  | 'rival'
+  | 'buttress'
+  | 'boulder';
 
 export interface GoatSimDebugState {
   mode: GameMode;
@@ -116,6 +119,16 @@ export interface GoatSimDebugApi {
   teleportNear(target: TeleportTarget): boolean;
   triggerInteract(): boolean;
   checkAnimalClearance(): GoatSimClearanceReport;
+  checkObstaclePenetration(): {
+    obstacleCount: number;
+    maxDepth: number;
+    entities: Array<{
+      id: string;
+      kind: string;
+      depth: number;
+      obstacleId: string | null;
+    }>;
+  };
   getPredatorTargets(): Array<{
     id: string;
     kind: PredatorKind;
@@ -194,6 +207,7 @@ export class GoatSimulatorGame {
   private readonly terrain: TerrainSystem;
   private readonly environment: {
     group: THREE.Group;
+    obstacles: ObstacleSystem;
     update(dt: number, elapsed: number, focusPos?: THREE.Vector3): void;
   };
   private readonly envRT: THREE.WebGLRenderTarget;
@@ -256,17 +270,35 @@ export class GoatSimulatorGame {
     this.maxCliffDeg = this.terrain.getMaxCliffSlope().deg;
 
     this.environment = buildEnvironment(this.scene, this.terrain);
-    this.resources = new ResourceSystem(this.scene, this.terrain);
+    const obstacles = this.environment.obstacles;
+    this.resources = new ResourceSystem(this.scene, this.terrain, obstacles);
     this.particles = new ParticleSystemImpl(this.scene);
     this.sound = new SoundSystemImpl();
 
     const playerRig = createGoatMesh('male');
-    this.player = new PlayerController(this.terrain, this.sound, this.particles, playerRig);
+    this.player = new PlayerController(
+      this.terrain,
+      this.sound,
+      this.particles,
+      playerRig,
+      obstacles,
+    );
     this.scene.add(this.player.rig.group);
 
-    this.cameraRig = new CameraRig(this.camera, this.terrain, this.renderer.domElement);
+    this.cameraRig = new CameraRig(
+      this.camera,
+      this.terrain,
+      this.renderer.domElement,
+      obstacles,
+    );
 
-    this.predators = new PredatorSystem(this.scene, this.terrain, this.sound, this.particles);
+    this.predators = new PredatorSystem(
+      this.scene,
+      this.terrain,
+      this.sound,
+      this.particles,
+      obstacles,
+    );
     this.crows = new CrowSystem(this.scene, this.terrain, this.sound, this.particles);
     this.npcGoats = new NpcGoatSystem(
       this.scene,
@@ -274,6 +306,7 @@ export class GoatSimulatorGame {
       createGoatMesh,
       this.sound,
       this.particles,
+      obstacles,
     );
     this.rival = new RivalGoatSystem(
       this.scene,
@@ -283,6 +316,7 @@ export class GoatSimulatorGame {
       this.particles,
       this.resources,
       this.npcGoats,
+      obstacles,
     );
 
     this.hud = new HudController(hudRoot, {
@@ -325,6 +359,7 @@ export class GoatSimulatorGame {
       teleportNear: (target) => this.teleportNear(target),
       triggerInteract: () => this.triggerInteract(),
       checkAnimalClearance: () => this.checkAnimalClearance(),
+      checkObstaclePenetration: () => this.checkObstaclePenetration(),
       getPredatorTargets: () =>
         this.predators.getEntitiesInfo().map((p) => ({
           id: p.id,
@@ -950,6 +985,73 @@ export class GoatSimulatorGame {
       destX = tx + ox * 3.6;
       destZ = tz + oz * 3.6;
       found = true;
+    } else if (target === 'buttress' || target === 'boulder') {
+      const obs = this.environment.obstacles.getNearestObstacle(pos.x, pos.z, target);
+      if (obs) {
+        tx = obs.x;
+        tz = obs.z;
+        const baseAngle = Math.atan2(pos.z - obs.z, pos.x - obs.x);
+        const angleOffsets = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6];
+        let bestX: number | null = null;
+        let bestZ: number | null = null;
+        let fallbackX: number | null = null;
+        let fallbackZ: number | null = null;
+
+        for (const offset of angleOffsets) {
+          const a = baseAngle + offset * (Math.PI / 6);
+          const dirX = Math.cos(a);
+          const dirZ = Math.sin(a);
+
+          let firstClearD: number | null = null;
+          for (let d = 0.5; d <= obs.radius + 2.5; d += 0.25) {
+            const cx = obs.x + dirX * d;
+            const cz = obs.z + dirZ * d;
+            const cy = this.terrain.getHeightAt(cx, cz);
+            if (!this.environment.obstacles.isInsideAny(cx, cy, cz, 0.7)) {
+              firstClearD = d;
+              break;
+            }
+          }
+          if (firstClearD === null) continue;
+
+          if (fallbackX === null) {
+            fallbackX = obs.x + dirX * (firstClearD + 1.1);
+            fallbackZ = obs.z + dirZ * (firstClearD + 1.1);
+          }
+
+          const candDist = firstClearD + 1.0;
+          const candX = obs.x + dirX * candDist;
+          const candZ = obs.z + dirZ * candDist;
+          const candY = this.terrain.getHeightAt(candX, candZ);
+          const camDist = candDist + 4.5;
+          const camX = obs.x + dirX * camDist;
+          const camZ = obs.z + dirZ * camDist;
+          const camY = this.terrain.getHeightAt(camX, camZ);
+
+          if (
+            candDist <= obs.radius + 2.4 &&
+            !this.environment.obstacles.isInsideAny(candX, candY, candZ, 1.1) &&
+            !this.environment.obstacles.isInsideAny(camX, camY, camZ, 1.0) &&
+            this.terrain.getSlopeAt(candX, candZ) < 0.48
+          ) {
+            bestX = candX;
+            bestZ = candZ;
+            break;
+          }
+        }
+
+        const chosenX = bestX ?? fallbackX ?? obs.x + Math.cos(baseAngle) * (obs.radius + 1.8);
+        const chosenZ = bestZ ?? fallbackZ ?? obs.z + Math.sin(baseAngle) * (obs.radius + 1.8);
+        const probe = new THREE.Vector3(
+          chosenX,
+          this.terrain.getHeightAt(chosenX, chosenZ),
+          chosenZ,
+        );
+        this.environment.obstacles.resolveHorizontal(probe, 0.7, 1.35);
+        destX = probe.x;
+        destZ = probe.z;
+        found = true;
+      }
     }
 
     if (!found) return false;
@@ -1342,6 +1444,85 @@ export class GoatSimulatorGame {
 
     return {
       worstClippingDepth,
+      entities,
+    };
+  }
+
+  private checkObstaclePenetration(): {
+    obstacleCount: number;
+    maxDepth: number;
+    entities: Array<{
+      id: string;
+      kind: string;
+      depth: number;
+      obstacleId: string | null;
+    }>;
+  } {
+    const obs = this.environment.obstacles;
+    const entities: Array<{
+      id: string;
+      kind: string;
+      depth: number;
+      obstacleId: string | null;
+    }> = [];
+    const probe = new THREE.Vector3();
+
+    const record = (
+      id: string,
+      kind: string,
+      x: number,
+      y: number,
+      z: number,
+      radius: number,
+      height: number,
+    ) => {
+      probe.set(x, y, z);
+      const res = obs.checkEntityPenetration(probe, radius, height);
+      entities.push({
+        id,
+        kind,
+        depth: res.maxDepth,
+        obstacleId: res.obstacleId,
+      });
+    };
+
+    // 1. Player goat
+    const ps = this.player.state.position;
+    record('player', 'player_goat', ps.x, ps.y, ps.z, 0.64, 1.35);
+
+    // 2. Golden Alpha Rival goat
+    const rp = this.rival.getPosition();
+    record('rival_alpha', 'goat_rival', rp.x, rp.y, rp.z, 0.66, 1.4);
+
+    // 3. NPC goats
+    for (const g of this.npcGoats.getEntitiesInfo()) {
+      const isKid = g.variant === 'kid' || g.variant === 'golden_kid';
+      record(
+        g.id,
+        `goat_${g.variant}`,
+        g.x,
+        g.y,
+        g.z,
+        isKid ? 0.36 : 0.62,
+        isKid ? 0.75 : 1.3,
+      );
+    }
+
+    // 4. Predators
+    const predRadius: Record<PredatorKind, number> = { wolf: 0.58, lion: 0.62, bear: 0.85 };
+    const predHeight: Record<PredatorKind, number> = { wolf: 1.2, lion: 1.25, bear: 1.8 };
+    for (const p of this.predators.getEntitiesInfo()) {
+      record(p.id, p.kind, p.x, p.y, p.z, predRadius[p.kind], predHeight[p.kind]);
+    }
+
+    let maxDepth = 0;
+    for (const e of entities) {
+      if (e.depth > maxDepth) maxDepth = e.depth;
+    }
+
+    return {
+      obstacleCount: obs.getCount(),
+      maxDepth,
       entities,
     };
   }

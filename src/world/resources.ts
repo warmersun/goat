@@ -1,5 +1,12 @@
 import * as THREE from 'three';
-import type { MinimapBlip, ResourceKind, ResourceNode, ResourceQuery, TerrainQuery } from '../types';
+import type {
+  MinimapBlip,
+  ObstacleQuery,
+  ResourceKind,
+  ResourceNode,
+  ResourceQuery,
+  TerrainQuery,
+} from '../types';
 
 import { WATER_HOLES } from './terrain';
 
@@ -108,6 +115,7 @@ interface VisualEntry {
 export class ResourceSystem implements ResourceQuery {
   private readonly scene: THREE.Scene;
   private readonly terrain: TerrainQuery;
+  private readonly obstacles?: ObstacleQuery;
   private readonly container: THREE.Group;
   private readonly entries: VisualEntry[] = [];
   private readonly nodes: ResourceNode[] = [];
@@ -123,9 +131,10 @@ export class ResourceSystem implements ResourceQuery {
   private readonly saltCrystalGeo: THREE.BufferGeometry;
   private readonly saltGlowTex: THREE.CanvasTexture;
 
-  constructor(scene: THREE.Scene, terrain: TerrainQuery) {
+  constructor(scene: THREE.Scene, terrain: TerrainQuery, obstacles?: ObstacleQuery) {
     this.scene = scene;
     this.terrain = terrain;
+    this.obstacles = obstacles;
     this.container = new THREE.Group();
     this.container.name = 'alpine-resources';
     this.scene.add(this.container);
@@ -191,6 +200,7 @@ export class ResourceSystem implements ResourceQuery {
       const h = this.terrain.getHeightAt(x, z);
       const slope = this.terrain.getSlopeAt(x, z);
       if (slope >= 0.28 || h < 3.0 || h > 22) continue;
+      if (this.obstacles?.isInsideAny(x, h, z, 0.95)) continue;
 
       if (grassPositions.some((p) => Math.hypot(p.x - x, p.z - z) < 5.4)) continue;
       grassPositions.push({ x, z });
@@ -215,7 +225,7 @@ export class ResourceSystem implements ResourceQuery {
       { x: sp.x - 13.0, z: sp.z - 11.5 }, // ~17.3m NW toward rock flank
     ];
     for (const target of nearSaltTargets) {
-      const snapped = this.findNearestValidSpot(target.x, target.z, 0.52, 3.2, 24, 5.5);
+      const snapped = this.findNearestValidSpot(target.x, target.z, 0.52, 3.2, 24, 5.5, 1.15);
       if (snapped) {
         saltPositions.push({
           x: snapped.x,
@@ -238,6 +248,7 @@ export class ResourceSystem implements ResourceQuery {
         if (!isMainCliff && !isWestSpire && !isEastSpire) continue;
 
         if ((slope >= 0.42 && h >= 10.5 && h <= 46) || (h >= 16.5 && h <= 49 && slope <= 0.88)) {
+          if (this.obstacles?.isInsideAny(x, h, z, 1.15)) continue;
           cliffCandidates.push({ x, z, h, slope });
         }
       }
@@ -279,6 +290,7 @@ export class ResourceSystem implements ResourceQuery {
       const h = this.terrain.getHeightAt(x, z);
       const slope = this.terrain.getSlopeAt(x, z);
       if (h < 5.5 || h > 52) continue;
+      if (this.obstacles?.isInsideAny(x, h, z, 1.15)) continue;
       if (saltPositions.length < 12 && slope < 0.42 && h < 16) continue;
       if (saltPositions.some((p) => Math.hypot(p.x - x, p.z - z) < 7.5)) continue;
 
@@ -297,6 +309,7 @@ export class ResourceSystem implements ResourceQuery {
     minY: number,
     maxY: number,
     searchRadius: number,
+    obstacleMargin = 0.95,
   ): { x: number; z: number } | null {
     for (let r = 0; r <= searchRadius; r += 0.9) {
       const steps = r === 0 ? 1 : 12;
@@ -308,6 +321,7 @@ export class ResourceSystem implements ResourceQuery {
         const h = this.terrain.getHeightAt(x, z);
         const slope = this.terrain.getSlopeAt(x, z);
         if (slope <= maxSlope && h >= minY && h <= maxY) {
+          if (this.obstacles?.isInsideAny(x, h, z, obstacleMargin)) continue;
           return { x, z };
         }
       }

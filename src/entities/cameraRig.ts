@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { TerrainQuery } from '../types';
+import type { ObstacleQuery, TerrainQuery } from '../types';
 
 const MIN_DISTANCE = 5.5;
 const MAX_DISTANCE = 18.0;
@@ -16,6 +16,7 @@ export class CameraRig {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly terrain: TerrainQuery;
   private readonly domElement: HTMLElement;
+  private readonly obstacles?: ObstacleQuery;
 
   private yaw = 0;
   private targetYaw = 0;
@@ -52,10 +53,12 @@ export class CameraRig {
     camera: THREE.PerspectiveCamera,
     terrain: TerrainQuery,
     domElement: HTMLElement,
+    obstacles?: ObstacleQuery,
   ) {
     this.camera = camera;
     this.terrain = terrain;
     this.domElement = domElement;
+    this.obstacles = obstacles;
 
     this.onPointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
@@ -237,6 +240,12 @@ export class CameraRig {
     }
 
     this.desiredCamPos.set(camX, camY, camZ);
+    if (this.obstacles?.resolveHorizontal(this.desiredCamPos, 0.55, 0.6)) {
+      const groundAfter = this.terrain.getHeightAt(this.desiredCamPos.x, this.desiredCamPos.z);
+      if (this.desiredCamPos.y < groundAfter + TERRAIN_CLEARANCE) {
+        this.desiredCamPos.y = groundAfter + TERRAIN_CLEARANCE;
+      }
+    }
     this.camera.position.copy(this.desiredCamPos);
 
     this.lookTarget.set(

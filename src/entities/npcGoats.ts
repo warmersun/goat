@@ -6,6 +6,7 @@ import type {
   GoatVariant,
   InteractPrompt,
   MinimapBlip,
+  ObstacleQuery,
   ParticleSystem,
   PreyTarget,
   SocialInteractionResult,
@@ -149,6 +150,7 @@ export class NpcGoatSystem {
   private readonly createGoatMesh: CreateGoatMeshFn;
   private readonly sound: SoundSystem;
   private readonly particles: ParticleSystem;
+  private readonly obstacles?: ObstacleQuery;
 
   private goats: NpcGoat[] = [];
   private active: ActiveInteraction | null = null;
@@ -176,13 +178,32 @@ export class NpcGoatSystem {
     createGoatMesh: CreateGoatMeshFn,
     sound: SoundSystem,
     particles: ParticleSystem,
+    obstacles?: ObstacleQuery,
   ) {
     this.scene = scene;
     this.terrain = terrain;
     this.createGoatMesh = createGoatMesh;
     this.sound = sound;
     this.particles = particles;
+    this.obstacles = obstacles;
     this.spawnInitialHerd();
+  }
+
+  private resolveGoatObstacle(g: NpcGoat): void {
+    if (!this.obstacles) return;
+    const isKid = isKidVariant(g.variant);
+    if (
+      this.obstacles.resolveHorizontal(g.position, isKid ? 0.36 : 0.62, isKid ? 0.75 : 1.3)
+    ) {
+      const maxR = Math.max(10, this.terrain.worldRadius - 2.5);
+      const r = Math.hypot(g.position.x, g.position.z);
+      if (r > maxR) {
+        const s = maxR / r;
+        g.position.x *= s;
+        g.position.z *= s;
+      }
+      g.position.y = this.terrain.getHeightAt(g.position.x, g.position.z);
+    }
   }
 
   private spawnGoat(
@@ -197,6 +218,12 @@ export class NpcGoatSystem {
     const rig = this.createGoatMesh(variant);
     const y = this.terrain.getHeightAt(x, z);
     const pos = new THREE.Vector3(x, y, z);
+    if (this.obstacles) {
+      const isKid = isKidVariant(variant);
+      if (this.obstacles.resolveHorizontal(pos, isKid ? 0.36 : 0.62, isKid ? 0.75 : 1.3)) {
+        pos.y = this.terrain.getHeightAt(pos.x, pos.z);
+      }
+    }
 
     const yaw = initialYaw ?? Math.random() * Math.PI * 2;
 
@@ -261,6 +288,7 @@ export class NpcGoatSystem {
       const z = spawnZ + Math.sin(angle) * dist;
       if (Math.hypot(x, z) > worldLimit) continue;
       if (this.terrain.getSlopeAt(x, z) > 0.24) continue;
+      if (this.obstacles?.isInsideAny(x, this.terrain.getHeightAt(x, z), z, 0.95)) continue;
 
       let clash = false;
       for (const u of used) {
@@ -302,6 +330,7 @@ export class NpcGoatSystem {
 
         const slope = this.terrain.getSlopeAt(x, z);
         if (slope < 0.15 || slope > 0.58) continue;
+        if (this.obstacles?.isInsideAny(x, h, z, 0.95)) continue;
 
         let clash = false;
         for (const u of used) {
@@ -335,6 +364,7 @@ export class NpcGoatSystem {
 
       const slope = this.terrain.getSlopeAt(x, z);
       if (slope > 0.58) continue;
+      if (this.obstacles?.isInsideAny(x, this.terrain.getHeightAt(x, z), z, 0.95)) continue;
 
       let clash = false;
       for (const u of used) {
@@ -397,7 +427,9 @@ export class NpcGoatSystem {
       if (Math.hypot(tx, tz) > worldLimit) continue;
       const slope = this.terrain.getSlopeAt(tx, tz);
       if (slope <= MAX_NPC_SLOPE) {
-        g.target.set(tx, this.terrain.getHeightAt(tx, tz), tz);
+        const ty = this.terrain.getHeightAt(tx, tz);
+        if (this.obstacles?.isInsideAny(tx, ty, tz, 0.95)) continue;
+        g.target.set(tx, ty, tz);
         return;
       }
     }
@@ -687,6 +719,7 @@ export class NpcGoatSystem {
 
     const y = this.terrain.getHeightAt(x, z);
     best.position.set(x, y, z);
+    this.resolveGoatObstacle(best);
     best.home.copy(best.position);
     best.target.copy(best.position);
     best.velocity.set(0, 0, 0);
@@ -795,6 +828,7 @@ export class NpcGoatSystem {
         g.position.z = nextZ;
       }
       g.velocity.multiplyScalar(Math.max(0, 1 - dt * 5.2));
+      this.resolveGoatObstacle(g);
       g.position.y = this.terrain.getHeightAt(g.position.x, g.position.z);
       g.pose = 'headbutt_recoil';
       this.alignGoatMesh(g, dt);
@@ -898,10 +932,12 @@ export class NpcGoatSystem {
       if (foundRoute) {
         g.position.x = bestX;
         g.position.z = bestZ;
-        g.position.y = this.terrain.getHeightAt(bestX, bestZ);
+        this.resolveGoatObstacle(g);
+        g.position.y = this.terrain.getHeightAt(g.position.x, g.position.z);
         this.turnToward(g, bestAngle, dt * 9.0);
         g.target.copy(g.position);
       } else {
+        this.resolveGoatObstacle(g);
         g.position.y = this.terrain.getHeightAt(g.position.x, g.position.z);
         this.turnToward(g, awayAngle, dt * 6.0);
       }
@@ -930,7 +966,8 @@ export class NpcGoatSystem {
           if (this.terrain.getSlopeAt(nx, nz) <= MAX_NPC_SLOPE) {
             g.position.x = nx;
             g.position.z = nz;
-            g.position.y = this.terrain.getHeightAt(nx, nz);
+            this.resolveGoatObstacle(g);
+            g.position.y = this.terrain.getHeightAt(g.position.x, g.position.z);
           }
           this.turnToward(g, Math.atan2(dx, dz), dt * 6.5);
           g.pose = dist > 3 ? 'run' : 'walk';
@@ -979,7 +1016,17 @@ export class NpcGoatSystem {
     ) {
       g.position.x = nx;
       g.position.z = nz;
-      g.position.y = this.terrain.getHeightAt(nx, nz);
+      const pushed = this.obstacles
+        ? this.obstacles.resolveHorizontal(
+            g.position,
+            isKidVariant(g.variant) ? 0.36 : 0.62,
+            isKidVariant(g.variant) ? 0.75 : 1.3,
+          )
+        : false;
+      if (pushed) {
+        this.pickWanderTarget(g);
+      }
+      g.position.y = this.terrain.getHeightAt(g.position.x, g.position.z);
       this.turnToward(g, Math.atan2(dx, dz), dt * 4.5);
       g.pose = 'walk';
       this.alignGoatMesh(g, dt);
@@ -1063,6 +1110,7 @@ export class NpcGoatSystem {
     const ny = this.terrain.getHeightAt(nx, nz);
 
     npc.position.set(nx, ny, nz);
+    this.resolveGoatObstacle(npc);
     npc.yaw = npcYaw;
     npc.pose = pose;
     this.alignGoatMesh(npc, dt);
@@ -1100,6 +1148,7 @@ export class NpcGoatSystem {
       const ny = this.terrain.getHeightAt(nx, nz);
 
       npc.position.set(nx, ny, nz);
+      this.resolveGoatObstacle(npc);
       npc.yaw = Math.atan2(-ax, -az);
       npc.pose = 'kiss';
       this.alignGoatMesh(npc, dt);
@@ -1140,6 +1189,7 @@ export class NpcGoatSystem {
       const fy = this.terrain.getHeightAt(fx, fz);
 
       npc.position.set(fx, fy, fz);
+      this.resolveGoatObstacle(npc);
       npc.yaw = femaleYaw;
       npc.pose = 'idle';
       this.alignGoatMesh(npc, dt);

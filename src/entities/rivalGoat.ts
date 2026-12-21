@@ -13,6 +13,7 @@ import {
   type InteractPrompt,
   type JevConnectionStatus,
   type MinimapBlip,
+  type ObstacleQuery,
   type ParticleSystem,
   type PreyTarget,
   type RivalDirective,
@@ -28,6 +29,8 @@ const WALK_SPEED = 7.2;
 const SPRINT_SPEED = 11.8;
 const MINERAL_RUSH_MULT = 1.25;
 const MAX_CLIMB_SPEED = 6.2;
+const RIVAL_OBSTACLE_RADIUS = 0.66;
+const RIVAL_OBSTACLE_HEIGHT = 1.4;
 const MAX_GROUND_TILT_RAD = 1.22;
 const HOOF_HALF_LEN = 0.44;
 const HOOF_HALF_WID = 0.19;
@@ -268,6 +271,8 @@ export class RivalGoatSystem {
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpNormalProbe = new THREE.Vector3();
   private readonly tmpFx = new THREE.Vector3();
+  private readonly tmpPushNormal = new THREE.Vector3();
+  private readonly obstacles?: ObstacleQuery;
 
   constructor(
     scene: THREE.Scene,
@@ -277,6 +282,7 @@ export class RivalGoatSystem {
     particles: ParticleSystem,
     resources: ResourceSystem,
     npcGoats: NpcGoatSystem,
+    obstacles?: ObstacleQuery,
   ) {
     this.scene = scene;
     this.terrain = terrain;
@@ -284,6 +290,7 @@ export class RivalGoatSystem {
     this.particles = particles;
     this.resources = resources;
     this.npcGoats = npcGoats;
+    this.obstacles = obstacles;
 
     this.rig = createGoatMesh('rival');
     this.rig.group.name = 'goat_rival';
@@ -320,6 +327,8 @@ export class RivalGoatSystem {
         const z = INITIAL_SPAWN_TARGET.z + Math.sin(a) * r;
         if (Math.hypot(x, z) > worldLimit) continue;
         if (isNearWaterHole(x, z, 2.5)) continue;
+        const h = this.terrain.getHeightAt(x, z);
+        if (this.obstacles?.isInsideAny(x, h, z, 1.0)) continue;
         const slope = this.terrain.getSlopeAt(x, z);
         if (slope < 0.35) {
           this.spawnSpot.x = x;
@@ -1037,6 +1046,38 @@ export class RivalGoatSystem {
     this.position.x = nextX;
     this.position.z = nextZ;
     this.position.y = this.terrain.getHeightAt(nextX, nextZ);
+
+    if (
+      this.obstacles?.resolveHorizontal(
+        this.position,
+        RIVAL_OBSTACLE_RADIUS,
+        RIVAL_OBSTACLE_HEIGHT,
+        this.tmpPushNormal,
+      )
+    ) {
+      const nx = this.tmpPushNormal.x;
+      const nz = this.tmpPushNormal.z;
+      const dot = this.velocity.x * nx + this.velocity.z * nz;
+      if (dot < 0) {
+        this.velocity.x -= nx * dot;
+        this.velocity.z -= nz * dot;
+      }
+      // Subtle tangential slide impulse so Golden Alpha steers smoothly around boulders
+      const tx = -nz;
+      const tz = nx;
+      const slideSign = this.velocity.x * tx + this.velocity.z * tz >= 0 ? 1 : -1;
+      const slideBoost = 1.6;
+      this.velocity.x += tx * slideSign * slideBoost * dt * 8;
+      this.velocity.z += tz * slideSign * slideBoost * dt * 8;
+
+      const r2 = Math.hypot(this.position.x, this.position.z);
+      if (r2 > maxR) {
+        const s = maxR / r2;
+        this.position.x *= s;
+        this.position.z *= s;
+      }
+      this.position.y = this.terrain.getHeightAt(this.position.x, this.position.z);
+    }
   }
 
   private startActionLock(

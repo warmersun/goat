@@ -3,6 +3,7 @@ import type {
   CrowPlayerOverride,
   GoatPose,
   GoatRig,
+  ObstacleQuery,
   ParticleSystem,
   PlayerState,
   SocialInteractionResult,
@@ -19,6 +20,9 @@ const CLIFF_JUMP_SPEED = 11.2;
 const CLIFF_JUMP_PUSH = 4.5;
 const COYOTE_TIME = 0.12;
 const JUMP_BUFFER_TIME = 0.12;
+
+const PLAYER_OBSTACLE_RADIUS = 0.64;
+const PLAYER_OBSTACLE_HEIGHT = 1.35;
 
 const MAX_GROUND_TILT_RAD = 1.22; // ~70° max visual alignment tilt
 const HOOF_HALF_LEN = 0.42;
@@ -57,6 +61,8 @@ export class PlayerController {
   private readonly terrain: TerrainQuery;
   private readonly sound: SoundSystem;
   private readonly particles: ParticleSystem;
+  private readonly obstacles?: ObstacleQuery;
+  private readonly tempPushNormal = new THREE.Vector3();
 
   private readonly keys = new Set<string>();
   private interactQueued = false;
@@ -103,11 +109,13 @@ export class PlayerController {
     sound: SoundSystem,
     particles: ParticleSystem,
     rig: GoatRig,
+    obstacles?: ObstacleQuery,
   ) {
     this.terrain = terrain;
     this.sound = sound;
     this.particles = particles;
     this.rig = rig;
+    this.obstacles = obstacles;
 
     const sx = terrain.spawnPoint.x;
     const sz = terrain.spawnPoint.z;
@@ -344,6 +352,15 @@ export class PlayerController {
     const y = this.terrain.getHeightAt(clampedX, clampedZ);
 
     this.state.position.set(clampedX, y, clampedZ);
+    if (this.obstacles?.resolveHorizontal(this.state.position, PLAYER_OBSTACLE_RADIUS, PLAYER_OBSTACLE_HEIGHT)) {
+      const r2 = Math.hypot(this.state.position.x, this.state.position.z);
+      if (r2 > maxR) {
+        const s = maxR / r2;
+        this.state.position.x *= s;
+        this.state.position.z *= s;
+      }
+      this.state.position.y = this.terrain.getHeightAt(this.state.position.x, this.state.position.z);
+    }
     this.state.velocity.set(0, 0, 0);
     this.state.grounded = true;
     this.crowFallTimer = 0;
@@ -354,7 +371,7 @@ export class PlayerController {
     if (yaw !== undefined) {
       this.state.yaw = yaw;
     }
-    this.terrain.getNormalAt(clampedX, clampedZ, this.currentNormal);
+    this.terrain.getNormalAt(this.state.position.x, this.state.position.z, this.currentNormal);
     this.smoothSlopeDeg =
       Math.acos(Math.min(1, Math.max(-1, this.currentNormal.y))) * (180 / Math.PI);
     this.syncRigTransform(0.016, true);
@@ -516,6 +533,7 @@ export class PlayerController {
       this.state.position.x = nextX;
       this.state.position.z = nextZ;
       this.state.position.y += this.state.velocity.y * safeDt;
+      this.resolveObstacles(true);
 
       const groundY = this.terrain.getHeightAt(this.state.position.x, this.state.position.z);
       if (this.state.position.y <= groundY) {
@@ -603,6 +621,7 @@ export class PlayerController {
 
       if (socialOverride.playerPositionOverride) {
         this.state.position.copy(socialOverride.playerPositionOverride);
+        this.resolveObstacles(false);
         const groundY = this.terrain.getHeightAt(this.state.position.x, this.state.position.z);
         if (this.state.position.y < groundY) {
           this.state.position.y = groundY;
@@ -826,6 +845,7 @@ export class PlayerController {
 
     this.state.position.x = nextX;
     this.state.position.z = nextZ;
+    this.resolveObstacles(true);
 
     // Vertical physics + Zero-Slip Hoof Adhesion
     const groundY = this.terrain.getHeightAt(this.state.position.x, this.state.position.z);
@@ -916,6 +936,36 @@ export class PlayerController {
     return { consumedInteract, justDied, causeOfDeath };
   }
 
+  private resolveObstacles(cancelInwardVel: boolean): boolean {
+    if (!this.obstacles) return false;
+    const hit = this.obstacles.resolveHorizontal(
+      this.state.position,
+      PLAYER_OBSTACLE_RADIUS,
+      PLAYER_OBSTACLE_HEIGHT,
+      this.tempPushNormal,
+    );
+    if (!hit) return false;
+
+    const maxR = this.terrain.worldRadius - 1.5;
+    const dist = Math.hypot(this.state.position.x, this.state.position.z);
+    if (dist > maxR) {
+      const s = maxR / dist;
+      this.state.position.x *= s;
+      this.state.position.z *= s;
+    }
+
+    if (cancelInwardVel) {
+      const dot =
+        this.state.velocity.x * this.tempPushNormal.x +
+        this.state.velocity.z * this.tempPushNormal.z;
+      if (dot < 0) {
+        this.state.velocity.x -= this.tempPushNormal.x * dot;
+        this.state.velocity.z -= this.tempPushNormal.z * dot;
+      }
+    }
+    return true;
+  }
+
   private applyAirOrGroundGravity(dt: number): void {
     const nextX = this.state.position.x + this.state.velocity.x * dt;
     const nextZ = this.state.position.z + this.state.velocity.z * dt;
@@ -923,6 +973,7 @@ export class PlayerController {
     const d = Math.hypot(nextX, nextZ);
     this.state.position.x = d > maxR ? (nextX / d) * maxR : nextX;
     this.state.position.z = d > maxR ? (nextZ / d) * maxR : nextZ;
+    this.resolveObstacles(true);
 
     this.state.velocity.x *= Math.exp(-3.5 * dt);
     this.state.velocity.z *= Math.exp(-3.5 * dt);

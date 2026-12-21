@@ -4,6 +4,7 @@ import type {
   Biome,
   DangerInfo,
   MinimapBlip,
+  ObstacleQuery,
   ParticleSystem,
   PredatorAlertState,
   PredatorKind,
@@ -23,6 +24,17 @@ export interface PredatorUpdateCallbacks {
   ) => { hit: boolean; defeated: boolean; variant?: string };
   onTargetSwitched?: (sourceLabel: string, newTarget: 'player' | 'npc') => void;
 }
+
+const PREDATOR_OBSTACLE_RADIUS: Record<PredatorKind, number> = {
+  wolf: 0.58,
+  lion: 0.62,
+  bear: 0.85,
+};
+const PREDATOR_OBSTACLE_HEIGHT: Record<PredatorKind, number> = {
+  wolf: 1.2,
+  lion: 1.25,
+  bear: 1.8,
+};
 
 type PackRole = 'alpha' | 'flank_left' | 'flank_right' | 'pursuer';
 
@@ -162,6 +174,7 @@ export class PredatorSystem {
   private readonly terrain: TerrainQuery;
   private readonly sound: SoundSystem;
   private readonly particles: ParticleSystem;
+  private readonly obstacles?: ObstacleQuery;
   private predators: PredatorEntity[] = [];
   private globalAudioCooldown = 0;
 
@@ -188,11 +201,13 @@ export class PredatorSystem {
     terrain: TerrainQuery,
     sound: SoundSystem,
     particles: ParticleSystem,
+    obstacles?: ObstacleQuery,
   ) {
     this.scene = scene;
     this.terrain = terrain;
     this.sound = sound;
     this.particles = particles;
+    this.obstacles = obstacles;
     this.spawnAll();
   }
 
@@ -208,6 +223,15 @@ export class PredatorSystem {
     const rig = createPredatorMesh(kind);
     const y = this.terrain.getHeightAt(x, z);
     const pos = new THREE.Vector3(x, y, z);
+    if (
+      this.obstacles?.resolveHorizontal(
+        pos,
+        PREDATOR_OBSTACLE_RADIUS[kind],
+        PREDATOR_OBSTACLE_HEIGHT[kind],
+      )
+    ) {
+      pos.y = this.terrain.getHeightAt(pos.x, pos.z);
+    }
 
     rig.setAlertSymbol(null);
     this.scene.add(rig.group);
@@ -365,6 +389,7 @@ export class PredatorSystem {
       const z = centerZ + Math.sin(a) * r;
       if (Math.hypot(x, z) > worldLimit) continue;
       if (this.terrain.getSlopeAt(x, z) > cfg.maxSlope) continue;
+      if (this.obstacles?.isInsideAny(x, this.terrain.getHeightAt(x, z), z, 1.2)) continue;
       let tooClose = false;
       for (const e of existing) {
         if (Math.hypot(x - e.x, z - e.z) < 2.4) {
@@ -415,6 +440,7 @@ export class PredatorSystem {
 
         const slope = this.terrain.getSlopeAt(x, z);
         if (slope > pass.maxSlope) continue;
+        if (this.obstacles?.isInsideAny(x, h, z, 1.2)) continue;
 
         if (pass.strictRock) {
           const biome = this.terrain.getBiomeAt(x, z);
@@ -479,6 +505,7 @@ export class PredatorSystem {
 
         const slope = this.terrain.getSlopeAt(x, z);
         if (slope > slopeCap) continue;
+        if (this.obstacles?.isInsideAny(x, this.terrain.getHeightAt(x, z), z, 1.2)) continue;
 
         if (
           this.terrain.getSlopeAt(x + neighborCheck, z) > cfg.maxSlope ||
@@ -634,6 +661,16 @@ export class PredatorSystem {
   ): boolean {
     const worldLimit = this.terrain.worldRadius - 6;
     if (Math.hypot(nextX, nextZ) > worldLimit) return false;
+    if (
+      this.obstacles?.isInsideAny(
+        nextX,
+        this.terrain.getHeightAt(nextX, nextZ),
+        nextZ,
+        PREDATOR_OBSTACLE_RADIUS[p.kind],
+      )
+    ) {
+      return false;
+    }
 
     const currentSlope = this.terrain.getSlopeAt(p.position.x, p.position.z);
     const nextSlope = this.terrain.getSlopeAt(nextX, nextZ);
@@ -1496,7 +1533,12 @@ export class PredatorSystem {
         }
       }
 
-      // Ground safety clamp & 4-foot orthonormal terrain alignment (skipped during airborne pounce)
+      // Hard obstacle resolution & ground safety clamp (skipped during airborne pounce)
+      this.obstacles?.resolveHorizontal(
+        p.position,
+        PREDATOR_OBSTACLE_RADIUS[p.kind],
+        PREDATOR_OBSTACLE_HEIGHT[p.kind],
+      );
       p.position.y = this.terrain.getHeightAt(p.position.x, p.position.z);
       this.alignMeshToTerrain(p, safeDt);
       p.rig.updateAnimation(p.state, safeDt, speedRatio);
