@@ -52,7 +52,7 @@ const MESMERIZE_IDLE_SEC = 9.0;
 const MESMERIZE_DURATION_SEC = 3.5;
 
 export class CrowSystem {
-  private readonly terrain: TerrainQuery;
+  private terrain: TerrainQuery;
   private readonly sound: SoundSystem;
   private readonly particles: ParticleSystem;
   private readonly group: THREE.Group;
@@ -86,6 +86,9 @@ export class CrowSystem {
     this.group.name = 'CrowSystemGroup';
     scene.add(this.group);
 
+    const summit = this.terrain.summitPoint ?? { x: 0, y: 44, z: 0 };
+    const baseHeight = Math.max(38, summit.y - 6);
+
     for (let i = 0; i < CROW_COUNT; i++) {
       const rig = createCrowMesh();
       // Slight natural scale variation across the murder
@@ -95,9 +98,9 @@ export class CrowSystem {
 
       const angle = (i / CROW_COUNT) * Math.PI * 2;
       const orbitRadius = 26 + (i % 3) * 9;
-      const orbitHeight = 38 + i * 4.2;
-      const orbitCenterX = Math.cos(angle * 0.7) * 18;
-      const orbitCenterZ = Math.sin(angle * 0.7) * 18;
+      const orbitHeight = baseHeight + i * 4.2;
+      const orbitCenterX = summit.x + Math.cos(angle * 0.7) * 18;
+      const orbitCenterZ = summit.z + Math.sin(angle * 0.7) * 18;
       const x = orbitCenterX + Math.cos(angle) * orbitRadius;
       const z = orbitCenterZ + Math.sin(angle) * orbitRadius;
 
@@ -633,6 +636,10 @@ export class CrowSystem {
     };
   }
 
+  public setWorld(terrain: TerrainQuery): void {
+    this.terrain = terrain;
+  }
+
   public reset(): void {
     this.phase = 'ambient';
     this.cliffIdleTimer = 0;
@@ -644,10 +651,17 @@ export class CrowSystem {
     this.activeCawTimer = 0.8;
     this.pendingFallLaunchDir = null;
 
+    const summit = this.terrain.summitPoint ?? { x: 0, y: 44, z: 0 };
+    const baseHeight = Math.max(38, summit.y - 6);
+
     for (let i = 0; i < this.crows.length; i++) {
       const crow = this.crows[i];
       const angle = (i / CROW_COUNT) * Math.PI * 2;
       crow.orbitAngle = angle;
+      crow.orbitRadius = 26 + (i % 3) * 9;
+      crow.orbitHeight = baseHeight + i * 4.2;
+      crow.orbitCenterX = summit.x + Math.cos(angle * 0.7) * 18;
+      crow.orbitCenterZ = summit.z + Math.sin(angle * 0.7) * 18;
       crow.perchedOnGoat = false;
       crow.pose = 'soar';
       crow.cawAmount = 0;

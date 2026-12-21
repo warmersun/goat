@@ -22,7 +22,6 @@ import {
   type TerrainQuery,
 } from '../types';
 import type { ResourceSystem } from '../world/resources';
-import { WATER_HOLES } from '../world/terrain';
 import type { NpcGoatSystem } from './npcGoats';
 
 const WALK_SPEED = 7.2;
@@ -67,8 +66,6 @@ const RESOURCE_REACH_DIST = 2.8;
 const WATER_REACH_MARGIN = 2.2;
 const NANNY_REACH_DIST = 2.6;
 const CLIFF_IDLE_RISK_SECONDS = 4.0;
-
-const INITIAL_SPAWN_TARGET = { x: -12, z: 22 };
 
 const DIRECTIVE_LABELS: Record<RivalDirective, string> = {
   flee_cliff: 'Fleeing to Cliff',
@@ -147,13 +144,6 @@ function normalizeAngleDiff(a: number, b: number): number {
   return diff;
 }
 
-function isNearWaterHole(x: number, z: number, margin: number): boolean {
-  for (const hole of WATER_HOLES) {
-    if (Math.hypot(x - hole.x, z - hole.z) < hole.radius + margin) return true;
-  }
-  return false;
-}
-
 export interface RivalPredatorInput {
   kind: 'wolf' | 'lion' | 'bear';
   x: number;
@@ -192,7 +182,7 @@ interface RivalActionLock {
 
 export class RivalGoatSystem {
   private readonly scene: THREE.Scene;
-  private readonly terrain: TerrainQuery;
+  private terrain: TerrainQuery;
   private readonly sound: SoundSystem;
   private readonly particles: ParticleSystem;
   private readonly resources: ResourceSystem;
@@ -272,7 +262,7 @@ export class RivalGoatSystem {
   private readonly tmpNormalProbe = new THREE.Vector3();
   private readonly tmpFx = new THREE.Vector3();
   private readonly tmpPushNormal = new THREE.Vector3();
-  private readonly obstacles?: ObstacleQuery;
+  private obstacles?: ObstacleQuery;
 
   constructor(
     scene: THREE.Scene,
@@ -314,19 +304,41 @@ export class RivalGoatSystem {
     this.placeAtSpawn();
   }
 
+  setWorld(terrain: TerrainQuery, obstacles?: ObstacleQuery): void {
+    this.terrain = terrain;
+    this.obstacles = obstacles;
+  }
+
+  private isNearWaterHole(x: number, z: number, margin: number): boolean {
+    for (const hole of this.terrain.waterHoles) {
+      if (Math.hypot(x - hole.x, z - hole.z) < hole.radius + margin) return true;
+    }
+    return false;
+  }
+
   private findInitialSpawnSpot(): void {
     const worldLimit = Math.max(30, this.terrain.worldRadius - 8);
-    let best = { x: INITIAL_SPAWN_TARGET.x, z: INITIAL_SPAWN_TARGET.z };
+    const sp = this.terrain.spawnPoint ?? { x: 0, z: 32 };
+    let targetX = sp.x - 11;
+    let targetZ = sp.z - 8;
+    const targetDist = Math.hypot(targetX, targetZ);
+    if (targetDist > worldLimit) {
+      const s = worldLimit / targetDist;
+      targetX *= s;
+      targetZ *= s;
+    }
+
+    let best = { x: targetX, z: targetZ };
     let bestSlope = Infinity;
 
     for (let r = 0; r <= 14; r += 1.4) {
       const steps = r === 0 ? 1 : 12;
       for (let i = 0; i < steps; i++) {
         const a = (i / steps) * Math.PI * 2;
-        const x = INITIAL_SPAWN_TARGET.x + Math.cos(a) * r;
-        const z = INITIAL_SPAWN_TARGET.z + Math.sin(a) * r;
+        const x = targetX + Math.cos(a) * r;
+        const z = targetZ + Math.sin(a) * r;
         if (Math.hypot(x, z) > worldLimit) continue;
-        if (isNearWaterHole(x, z, 2.5)) continue;
+        if (this.isNearWaterHole(x, z, 2.5)) continue;
         const h = this.terrain.getHeightAt(x, z);
         if (this.obstacles?.isInsideAny(x, h, z, 1.0)) continue;
         const slope = this.terrain.getSlopeAt(x, z);
@@ -369,18 +381,31 @@ export class RivalGoatSystem {
       }
     }
 
-    // Pick initial high point inside z in [-14, 12], |x| < 18
+    // Pick initial high point around summitPoint
     this.pickSummitTarget();
   }
 
   private pickSummitTarget(): void {
-    let bestX = 0;
-    let bestZ = -8;
-    let bestY = -Infinity;
+    const summit = this.terrain.summitPoint ?? { x: 0, y: 48, z: -6 };
+    const maxR = Math.max(20, this.terrain.worldRadius - 10);
+    let bestX = summit.x;
+    let bestZ = summit.z;
+    const baseDist = Math.hypot(bestX, bestZ);
+    if (baseDist > maxR) {
+      bestX = (bestX / baseDist) * maxR;
+      bestZ = (bestZ / baseDist) * maxR;
+    }
+    let bestY = this.terrain.getHeightAt(bestX, bestZ);
 
     for (let i = 0; i < 24; i++) {
-      const x = (Math.random() * 2 - 1) * 16;
-      const z = -14 + Math.random() * 24;
+      let x = summit.x + (Math.random() * 2 - 1) * 12;
+      let z = summit.z + (Math.random() * 2 - 1) * 12;
+      const d = Math.hypot(x, z);
+      if (d > maxR) {
+        x = (x / d) * maxR;
+        z = (z / d) * maxR;
+      }
+      if (this.terrain.getNormalAt(x, z, this.tmpNormalProbe).y < MAX_CLIMB_NORMAL_Y) continue;
       const y = this.terrain.getHeightAt(x, z);
       if (y > bestY) {
         bestY = y;
@@ -390,8 +415,13 @@ export class RivalGoatSystem {
     }
 
     // Blend slightly with random patrol offset once high so he moves visibly across the summit
-    const rx = THREE.MathUtils.clamp(bestX + (Math.random() * 2 - 1) * 6, -17, 17);
-    const rz = THREE.MathUtils.clamp(bestZ + (Math.random() * 2 - 1) * 5, -14, 12);
+    let rx = bestX + (Math.random() * 2 - 1) * 5;
+    let rz = bestZ + (Math.random() * 2 - 1) * 5;
+    const rd = Math.hypot(rx, rz);
+    if (rd > maxR) {
+      rx = (rx / rd) * maxR;
+      rz = (rz / rd) * maxR;
+    }
     this.summitTarget.set(rx, this.terrain.getHeightAt(rx, rz), rz);
   }
 
@@ -476,10 +506,13 @@ export class RivalGoatSystem {
     rimDist: number;
     rimX: number;
     rimZ: number;
-  } {
-    let best = WATER_HOLES[0];
+  } | null {
+    const holes = this.terrain.waterHoles;
+    if (holes.length === 0) return null;
+
+    let best = holes[0];
     let bestCenterDist = Infinity;
-    for (const hole of WATER_HOLES) {
+    for (const hole of holes) {
       const d = Math.hypot(this.position.x - hole.x, this.position.z - hole.z);
       if (d < bestCenterDist) {
         bestCenterDist = d;
@@ -620,7 +653,7 @@ export class RivalGoatSystem {
       },
       nearby_targets: {
         grass_distance_m: grass ? Number(grass.distance.toFixed(1)) : null,
-        water_distance_m: Number(waterHole.rimDist.toFixed(1)),
+        water_distance_m: waterHole ? Number(waterHole.rimDist.toFixed(1)) : null,
         salt_distance_m: salt ? Number(salt.distance.toFixed(1)) : null,
         available_nanny_distance_m: nanny ? Number(nanny.distance.toFixed(1)) : null,
         summit_distance_m: Number(summitDist.toFixed(1)),
@@ -846,12 +879,17 @@ export class RivalGoatSystem {
 
       case 'drink_water': {
         const hole = this.findNearestWaterHole();
-        targetX = hole.rimX;
-        targetZ = hole.rimZ;
-        const distCenter = Math.hypot(this.position.x - hole.x, this.position.z - hole.z);
-        if (distCenter <= hole.radius + WATER_REACH_MARGIN) {
-          this.startActionLock('drink', ACTION_DURATION_DRINK, hole.id, hole.x, hole.z);
-          shouldMove = false;
+        if (hole) {
+          targetX = hole.rimX;
+          targetZ = hole.rimZ;
+          const distCenter = Math.hypot(this.position.x - hole.x, this.position.z - hole.z);
+          if (distCenter <= hole.radius + WATER_REACH_MARGIN) {
+            this.startActionLock('drink', ACTION_DURATION_DRINK, hole.id, hole.x, hole.z);
+            shouldMove = false;
+          }
+        } else {
+          targetX = this.summitTarget.x;
+          targetZ = this.summitTarget.z;
         }
         break;
       }
@@ -1002,7 +1040,7 @@ export class RivalGoatSystem {
     }
 
     // Prevent wading into deep centers of water holes (steer smoothly along rim)
-    for (const hole of WATER_HOLES) {
+    for (const hole of this.terrain.waterHoles) {
       const dx = nextX - hole.x;
       const dz = nextZ - hole.z;
       const d = Math.hypot(dx, dz);
@@ -1515,7 +1553,8 @@ export class RivalGoatSystem {
 
     this.rig.setHitFlash(false);
     this.rig.setTongueOut(0);
-    this.pickSummitTarget();
+    this.findInitialSpawnSpot();
+    this.initCliffAndSummitTargets();
     this.placeAtSpawn();
   }
 

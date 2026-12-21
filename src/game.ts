@@ -15,6 +15,7 @@ import {
   type DangerInfo,
   type GoatVariant,
   type InteractPrompt,
+  type MapInfo,
   type MinimapBlip,
   type PredatorAlertState,
   type PredatorKind,
@@ -25,9 +26,9 @@ import {
 import { HudController } from './ui/hud';
 import type { VitalWarningSnapshot } from './ui/vitalWarnings';
 import { buildEnvironment } from './world/environment';
-import { ObstacleSystem } from './world/obstacles';
+import { generateRandomSeed, getUrlSeed, normalizeSeed, setUrlSeed } from './world/mapSeed';
 import { ResourceSystem } from './world/resources';
-import { TerrainSystem, WATER_HOLES } from './world/terrain';
+import { TerrainSystem } from './world/terrain';
 
 export type GameMode = 'title' | 'playing' | 'gameover';
 
@@ -165,6 +166,8 @@ export interface GoatSimDebugApi {
     }>,
   ): void;
   getVitalWarnings(): VitalWarningSnapshot;
+  getMapInfo(): MapInfo;
+  generateNewMap(seed?: string): MapInfo;
 }
 
 declare global {
@@ -173,12 +176,6 @@ declare global {
   }
 }
 
-/**
- * Forward convention is (Math.sin(yaw), 0, Math.cos(yaw)).
- * Grand Sheer Cliff Face lies directly north (-Z) from spawn (0, 32),
- * so initial yaw = Math.PI frames the towering stratified granite wall ahead.
- */
-const INITIAL_YAW = Math.PI;
 const RESOURCE_INTERACT_RADIUS = 3.6;
 
 interface FootprintDims {
@@ -204,12 +201,8 @@ export class GoatSimulatorGame {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
 
-  private readonly terrain: TerrainSystem;
-  private readonly environment: {
-    group: THREE.Group;
-    obstacles: ObstacleSystem;
-    update(dt: number, elapsed: number, focusPos?: THREE.Vector3): void;
-  };
+  private terrain: TerrainSystem;
+  private environment: ReturnType<typeof buildEnvironment>;
   private readonly envRT: THREE.WebGLRenderTarget;
   private readonly resources: ResourceSystem;
   private readonly particles: ParticleSystemImpl;
@@ -230,7 +223,7 @@ export class GoatSimulatorGame {
   private titleOrbitTime = 0;
   private disposed = false;
 
-  private readonly maxCliffDeg: number;
+  private maxCliffDeg: number;
   private readonly tempNormal = new THREE.Vector3();
   private readonly titleCamPos = new THREE.Vector3();
   private readonly titleLookAt = new THREE.Vector3();
@@ -265,9 +258,13 @@ export class GoatSimulatorGame {
     this.camera = new THREE.PerspectiveCamera(58, width / height, 0.25, 420);
 
     // Build world & systems
-    this.terrain = new TerrainSystem();
+    const initialSeed = getUrlSeed() ?? generateRandomSeed();
+    this.terrain = new TerrainSystem(initialSeed);
     this.scene.add(this.terrain.mesh);
     this.maxCliffDeg = this.terrain.getMaxCliffSlope().deg;
+    this.peakElevation = Math.round(
+      this.terrain.getHeightAt(this.terrain.spawnPoint.x, this.terrain.spawnPoint.z),
+    );
 
     this.environment = buildEnvironment(this.scene, this.terrain);
     const obstacles = this.environment.obstacles;
@@ -328,16 +325,22 @@ export class GoatSimulatorGame {
         this.hud.setMuted(next);
         return next;
       },
+      onNewMap: (seed?: string) => {
+        this.sound.unlock();
+        this.generateNewMap(seed);
+      },
     });
     this.hud.setMuted(this.sound.isMuted());
+    setUrlSeed(this.terrain.seed);
+    this.hud.setMapInfo(this.getMapInfo());
 
-    // Initial placement facing the Grand Sheer Cliff Face
+    // Initial placement facing the hero cliff/peak
     this.player.teleportTo(
       this.terrain.spawnPoint.x,
       this.terrain.spawnPoint.z,
-      INITIAL_YAW,
+      this.terrain.initialYaw,
     );
-    this.cameraRig.reset(this.player.state.position, INITIAL_YAW);
+    this.cameraRig.reset(this.player.state.position, this.terrain.initialYaw);
     this.updateTitleCamera(0);
     this.hud.showTitle();
 
@@ -374,6 +377,8 @@ export class GoatSimulatorGame {
       getRivalState: () => this.rival.getDebugInfo(),
       setVitalsForTest: (vitals) => this.setVitalsForTest(vitals),
       getVitalWarnings: () => this.hud.getVitalWarnings(),
+      getMapInfo: () => this.getMapInfo(),
+      generateNewMap: (seed?: string) => this.generateNewMap(seed),
     };
 
     // Start main animation loop
@@ -392,9 +397,9 @@ export class GoatSimulatorGame {
     this.player.teleportTo(
       this.terrain.spawnPoint.x,
       this.terrain.spawnPoint.z,
-      INITIAL_YAW,
+      this.terrain.initialYaw,
     );
-    this.cameraRig.reset(this.player.state.position, INITIAL_YAW);
+    this.cameraRig.reset(this.player.state.position, this.terrain.initialYaw);
     this.hud.showPlaying();
     this.hud.pushToast('Climb the sheer cliffs ahead! Find grass & salt licks.', 'info');
   }
@@ -407,17 +412,96 @@ export class GoatSimulatorGame {
     this.crows.reset();
     this.npcGoats.reset();
     this.rival.reset();
-    this.peakElevation = 5;
+    this.peakElevation = Math.round(
+      this.terrain.getHeightAt(this.terrain.spawnPoint.x, this.terrain.spawnPoint.z),
+    );
     this.player.reset();
     this.player.teleportTo(
       this.terrain.spawnPoint.x,
       this.terrain.spawnPoint.z,
-      INITIAL_YAW,
+      this.terrain.initialYaw,
     );
-    this.cameraRig.reset(this.player.state.position, INITIAL_YAW);
+    this.cameraRig.reset(this.player.state.position, this.terrain.initialYaw);
     this.mode = 'playing';
     this.hud.showPlaying();
     this.hud.pushToast('Fresh climb! Stay high to evade predators.', 'info');
+  }
+
+  private getMapInfo(): MapInfo {
+    return {
+      seed: this.terrain.seed,
+      seedInt: this.terrain.seedInt,
+      mapName: this.terrain.mapName,
+      archetype: this.terrain.archetype,
+      maxCliffDeg: this.maxCliffDeg,
+      waterHoleCount: this.terrain.waterHoles.length,
+      obstacleCount: this.environment.obstacles.getCount(),
+      summitPoint: { ...this.terrain.summitPoint },
+      spawnPoint: { ...this.terrain.spawnPoint },
+    };
+  }
+
+  generateNewMap(seedInput?: string): MapInfo {
+    if (this.disposed) return this.getMapInfo();
+
+    const nextSeed =
+      seedInput && seedInput.trim().length > 0
+        ? normalizeSeed(seedInput)
+        : generateRandomSeed();
+
+    this.scene.remove(this.terrain.mesh);
+    this.terrain.dispose();
+    this.environment.dispose();
+
+    this.terrain = new TerrainSystem(nextSeed);
+    this.scene.add(this.terrain.mesh);
+    this.maxCliffDeg = this.terrain.getMaxCliffSlope().deg;
+
+    this.environment = buildEnvironment(this.scene, this.terrain);
+    const obstacles = this.environment.obstacles;
+
+    this.resources.rebuild(this.terrain, obstacles);
+
+    this.player.setWorld(this.terrain, obstacles);
+    this.cameraRig.setWorld(this.terrain, obstacles);
+    this.predators.setWorld(this.terrain, obstacles);
+    this.crows.setWorld(this.terrain);
+    this.npcGoats.setWorld(this.terrain, obstacles);
+    this.rival.setWorld(this.terrain, obstacles);
+
+    this.predators.reset();
+    this.crows.reset();
+    this.npcGoats.reset();
+    this.rival.reset();
+    this.player.reset();
+    this.peakElevation = Math.round(
+      this.terrain.getHeightAt(this.terrain.spawnPoint.x, this.terrain.spawnPoint.z),
+    );
+
+    this.player.teleportTo(
+      this.terrain.spawnPoint.x,
+      this.terrain.spawnPoint.z,
+      this.terrain.initialYaw,
+    );
+    this.cameraRig.reset(this.player.state.position, this.terrain.initialYaw);
+
+    setUrlSeed(this.terrain.seed);
+    const info = this.getMapInfo();
+    this.hud.setMapInfo(info);
+
+    if (this.mode === 'title') {
+      this.titleOrbitTime = 0;
+      this.updateTitleCamera(0);
+    } else if (this.mode === 'gameover') {
+      this.mode = 'playing';
+      this.hud.showPlaying();
+      this.hud.pushToast(`⛰ New Map: ${info.mapName} (${info.seed})`, 'info');
+    } else {
+      this.hud.showPlaying();
+      this.hud.pushToast(`⛰ New Map: ${info.mapName} (${info.seed})`, 'info');
+    }
+
+    return info;
   }
 
   private triggerInteract(): boolean {
@@ -430,7 +514,7 @@ export class GoatSimulatorGame {
   private findNearestWaterHole(pos: THREE.Vector3): WaterHole | null {
     let best: WaterHole | null = null;
     let bestDist = Infinity;
-    for (const hole of WATER_HOLES) {
+    for (const hole of this.terrain.waterHoles) {
       const dist = Math.hypot(pos.x - hole.x, pos.z - hole.z);
       if (dist <= hole.radius + 3.4 && pos.y <= hole.waterY + 3.5 && dist < bestDist) {
         best = hole;
@@ -584,9 +668,10 @@ export class GoatSimulatorGame {
   private updateTitleCamera(dt: number): void {
     this.titleOrbitTime += dt;
     const p = this.player.state.position;
-    // Gently sweep around the southern side behind the goat, keeping the towering
-    // stratified Grand Sheer Cliff Face framed straight ahead.
-    const orbitYaw = INITIAL_YAW + Math.sin(this.titleOrbitTime * 0.22) * 0.42;
+    // Gently sweep behind the goat along initialYaw while blending gaze toward the summit
+    // so every archetype frames both the goat and the hero peak cleanly.
+    const baseYaw = this.terrain.initialYaw;
+    const orbitYaw = baseYaw + Math.sin(this.titleOrbitTime * 0.22) * 0.42;
     const dist = 10.6;
     const pitch = 0.26 + Math.sin(this.titleOrbitTime * 0.17) * 0.04;
 
@@ -595,8 +680,28 @@ export class GoatSimulatorGame {
     const groundY = this.terrain.getHeightAt(camX, camZ);
     const camY = Math.max(groundY + 1.8, p.y + 1.8 + Math.sin(pitch) * dist);
 
+    const dirX = Math.sin(baseYaw);
+    const dirZ = Math.cos(baseYaw);
+    const sp = this.terrain.spawnPoint;
+    const summit = this.terrain.summitPoint;
+    const toSummitX = summit.x - sp.x;
+    const toSummitZ = summit.z - sp.z;
+    const toSummitDist = Math.hypot(toSummitX, toSummitZ);
+    const summitAimX =
+      toSummitDist > 1
+        ? sp.x + (toSummitX / toSummitDist) * Math.min(toSummitDist, 14)
+        : p.x + dirX * 11.0;
+    const summitAimZ =
+      toSummitDist > 1
+        ? sp.z + (toSummitZ / toSummitDist) * Math.min(toSummitDist, 14)
+        : p.z + dirZ * 11.0;
+
     this.titleCamPos.set(camX, camY, camZ);
-    this.titleLookAt.set(p.x, p.y + 4.4, p.z - 11.0);
+    this.titleLookAt.set(
+      p.x + dirX * 11.0 * 0.65 + (summitAimX - p.x) * 0.35,
+      p.y + 4.4 + clamp((summit.y - p.y) * 0.06, 0, 2.8),
+      p.z + dirZ * 11.0 * 0.65 + (summitAimZ - p.z) * 0.35,
+    );
     this.camera.position.copy(this.titleCamPos);
     this.camera.lookAt(this.titleLookAt);
   }
@@ -838,7 +943,7 @@ export class GoatSimulatorGame {
       const prompt = crowBlocksInput ? null : this.buildInteractPrompt();
       const danger = this.predators.getDangerInfo(this.player.state.position);
       const blips: MinimapBlip[] = [
-        ...WATER_HOLES.map(
+        ...this.terrain.waterHoles.map(
           (hole): MinimapBlip => ({ x: hole.x, z: hole.z, kind: 'water' }),
         ),
         ...this.resources.getMinimapBlips(),
@@ -933,7 +1038,7 @@ export class GoatSimulatorGame {
         found = true;
       }
     } else if (target === 'water') {
-      const hole = WATER_HOLES[0];
+      const hole = this.terrain.waterHoles[0];
       if (hole) {
         tx = hole.x;
         tz = hole.z;
@@ -1540,6 +1645,9 @@ export class GoatSimulatorGame {
     this.envRT.dispose();
     this.player.dispose();
     this.cameraRig.dispose();
+    this.resources.dispose();
+    this.environment.dispose();
+    this.terrain.dispose();
     this.particles.dispose();
     this.sound.dispose();
     this.hud.dispose();

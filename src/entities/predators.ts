@@ -171,10 +171,10 @@ interface PredatorEntity {
 
 export class PredatorSystem {
   private readonly scene: THREE.Scene;
-  private readonly terrain: TerrainQuery;
+  private terrain: TerrainQuery;
   private readonly sound: SoundSystem;
   private readonly particles: ParticleSystem;
-  private readonly obstacles?: ObstacleQuery;
+  private obstacles?: ObstacleQuery;
   private predators: PredatorEntity[] = [];
   private globalAudioCooldown = 0;
 
@@ -1653,6 +1653,11 @@ export class PredatorSystem {
     }
     if (!best) return null;
     return { x: best.position.x, z: best.position.z, state: best.state };
+  }
+
+  setWorld(terrain: TerrainQuery, obstacles?: ObstacleQuery): void {
+    this.terrain = terrain;
+    this.obstacles = obstacles;
   }
 
   reset(): void {

@@ -11,6 +11,37 @@ import type * as THREE from 'three';
 
 export type Biome = 'snow' | 'rock' | 'meadow' | 'valley';
 
+export type MapArchetype = 'grand_wall' | 'twin_peaks' | 'caldera_spires' | 'ridge_cascade';
+
+export interface ButtressAnchor {
+  x: number;
+  z: number;
+  h: number;
+  w: number;
+  d: number;
+  tiltX: number;
+  tiltZ: number;
+}
+
+export interface CliffZone {
+  x: number;
+  z: number;
+  radius: number;
+  minHeight: number;
+}
+
+export interface MapInfo {
+  seed: string;
+  seedInt: number;
+  mapName: string;
+  archetype: MapArchetype;
+  maxCliffDeg: number;
+  waterHoleCount: number;
+  obstacleCount: number;
+  summitPoint: { x: number; y: number; z: number };
+  spawnPoint: { x: number; z: number };
+}
+
 export interface TerrainQuery {
   getHeightAt(x: number, z: number): number;
   getNormalAt(x: number, z: number, out?: THREE.Vector3): THREE.Vector3;
@@ -18,6 +49,15 @@ export interface TerrainQuery {
   getBiomeAt(x: number, z: number): Biome;
   readonly worldRadius: number;
   readonly spawnPoint: { x: number; z: number };
+  readonly seed: string;
+  readonly seedInt: number;
+  readonly mapName: string;
+  readonly archetype: MapArchetype;
+  readonly waterHoles: readonly WaterHole[];
+  readonly buttressAnchors: readonly ButtressAnchor[];
+  readonly cliffZones: readonly CliffZone[];
+  readonly summitPoint: { x: number; y: number; z: number };
+  readonly initialYaw: number;
 }
 
 export interface ObstaclePenetrationResult {

@@ -1,14 +1,33 @@
 import * as THREE from 'three';
-import type { TerrainQuery } from '../types';
+import type { TerrainQuery, WaterHole } from '../types';
 
+import { createSeededRng, deriveSubSeed } from './mapSeed';
 import { ObstacleSystem } from './obstacles';
-import { WATER_HOLES } from './terrain';
 
-function isNearAnyWaterHole(x: number, z: number, margin: number): boolean {
-  for (const hole of WATER_HOLES) {
+function isNearAnyWaterHole(holes: readonly WaterHole[], x: number, z: number, margin: number): boolean {
+  for (const hole of holes) {
     if (Math.hypot(x - hole.x, z - hole.z) < hole.radius + margin) return true;
   }
   return false;
+}
+
+function isInSpawnCorridor(
+  x: number,
+  z: number,
+  spawnX: number,
+  spawnZ: number,
+  fwdX: number,
+  fwdZ: number,
+  halfWidth: number,
+  aheadDist: number,
+  behindDist = 6.0,
+): boolean {
+  const dx = x - spawnX;
+  const dz = z - spawnZ;
+  const along = dx * fwdX + dz * fwdZ;
+  if (along < -behindDist || along > aheadDist) return false;
+  const perp = Math.abs(dx * -fwdZ + dz * fwdX);
+  return perp < halfWidth;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -22,17 +41,6 @@ function lerp(a: number, b: number, t: number): number {
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
-}
-
-/** Simple deterministic PRNG (Mulberry32) */
-function createRng(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s += 0x6d2b79f5;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 function hash2Periodic(ix: number, iy: number, period: number, seed: number): number {
@@ -132,6 +140,16 @@ function createGraniteTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.Can
   return { map, bumpMap };
 }
 
+let cachedGraniteTex: { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } | null = null;
+
+/** Module-cached procedural seamless granite textures so rebuilding environments is fast */
+function getGraniteTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+  if (!cachedGraniteTex) {
+    cachedGraniteTex = createGraniteTextures();
+  }
+  return cachedGraniteTex;
+}
+
 /** Procedural furrowed alpine pine bark texture + bumpMap */
 function createBarkTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
   const w = 128;
@@ -189,7 +207,15 @@ function createBarkTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.Canvas
 }
 
 /** Alpine sky dome with warm golden-tinted horizon glow and crisp sun halo */
-function createSkyDome(sunDir: THREE.Vector3): THREE.Mesh {
+interface SkyPalette {
+  zenithColor: THREE.Color;
+  midColor: THREE.Color;
+  horizonColor: THREE.Color;
+  horizonWarmColor: THREE.Color;
+  groundColor: THREE.Color;
+}
+
+function createSkyDome(sunDir: THREE.Vector3, palette: SkyPalette): THREE.Mesh {
   const skyGeo = new THREE.SphereGeometry(280, 40, 24);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -197,11 +223,11 @@ function createSkyDome(sunDir: THREE.Vector3): THREE.Mesh {
     fog: false,
     uniforms: {
       uSunDir: { value: sunDir.clone().normalize() },
-      uZenithColor: { value: new THREE.Color(0x235ea3) },
-      uMidColor: { value: new THREE.Color(0x5fa2df) },
-      uHorizonColor: { value: new THREE.Color(0xdce8f2) },
-      uHorizonWarmColor: { value: new THREE.Color(0xffe1b6) },
-      uGroundColor: { value: new THREE.Color(0xaec6da) },
+      uZenithColor: { value: palette.zenithColor },
+      uMidColor: { value: palette.midColor },
+      uHorizonColor: { value: palette.horizonColor },
+      uHorizonWarmColor: { value: palette.horizonWarmColor },
+      uGroundColor: { value: palette.groundColor },
       uSunColor: { value: new THREE.Color(0xfff4d2) },
     },
     vertexShader: /* glsl */ `
@@ -341,6 +367,8 @@ function createPineAssets(): {
   tiers: Array<{ geo: THREE.BufferGeometry; y: number }>;
   snowyTiers: Array<{ geo: THREE.BufferGeometry; y: number }>;
   altBoughMat: THREE.MeshStandardMaterial;
+  barkMap: THREE.CanvasTexture;
+  barkBump: THREE.CanvasTexture;
 } {
   const { map: barkMap, bumpMap: barkBump } = createBarkTextures();
   const trunkGeo = new THREE.CylinderGeometry(0.12, 0.3, 1.75, 7, 2);
@@ -416,13 +444,13 @@ function createPineAssets(): {
     y: s.y,
   }));
 
-  return { trunkGeo, trunkMat, boughMat, altBoughMat, tiers, snowyTiers };
+  return { trunkGeo, trunkMat, boughMat, altBoughMat, tiers, snowyTiers, barkMap, barkBump };
 }
 
 function createGraniteBoulderGeo(seed: number, detail = 1): THREE.BufferGeometry {
   const geo = new THREE.DodecahedronGeometry(1, detail);
   const pos = geo.attributes.position as THREE.BufferAttribute;
-  const rng = createRng(seed);
+  const rng = createSeededRng(seed);
   const sx = 0.82 + rng() * 0.62;
   const sy = 0.56 + rng() * 0.48;
   const sz = 0.82 + rng() * 0.58;
@@ -689,24 +717,56 @@ export function buildEnvironment(
   group: THREE.Group;
   obstacles: ObstacleSystem;
   update(dt: number, elapsed: number, focusPos?: THREE.Vector3): void;
+  dispose(): void;
 } {
   const group = new THREE.Group();
   group.name = 'alpine-environment';
   scene.add(group);
   const obstacles = new ObstacleSystem();
 
-  const rng = createRng(20260419);
+  const rng = createSeededRng(deriveSubSeed(terrain.seedInt, 0x454e56));
+  const holes = terrain.waterHoles;
+  const sp = terrain.spawnPoint;
+  const fwdX = Math.sin(terrain.initialYaw);
+  const fwdZ = Math.cos(terrain.initialYaw);
+
+  // Subtle seed-driven alpine sky/fog tint variation (keeps bright crisp alpine daylight)
+  const hueShift = (rng() - 0.5) * 0.04;
+  const satShift = (rng() - 0.5) * 0.08;
+  const lightShift = (rng() - 0.5) * 0.03;
+  const zenithColor = new THREE.Color(0x235ea3).offsetHSL(hueShift, satShift, lightShift);
+  const midColor = new THREE.Color(0x5fa2df).offsetHSL(hueShift * 0.85, satShift * 0.8, lightShift * 0.7);
+  const horizonColor = new THREE.Color(0xdce8f2).offsetHSL(hueShift * 0.6, satShift * 0.5, lightShift * 0.4);
+  const horizonWarmColor = new THREE.Color(0xffe1b6).offsetHSL(hueShift * 0.45, satShift * 0.6, lightShift * 0.35);
+  const groundColor = new THREE.Color(0xaec6da).offsetHSL(hueShift * 0.6, satShift * 0.5, lightShift * 0.3);
+  const fogColor = new THREE.Color(0xcde2f3).offsetHSL(hueShift * 0.65, satShift * 0.55, lightShift * 0.4);
+  const bgColor = new THREE.Color(0xbcdaf5).offsetHSL(hueShift * 0.75, satShift * 0.6, lightShift * 0.45);
+  const fogDensity = 0.0046 + rng() * 0.0012;
 
   // Soft alpine atmospheric fog
-  scene.fog = new THREE.FogExp2(0xcde2f3, 0.0052);
-  scene.background = new THREE.Color(0xbcdaf5);
+  scene.fog = new THREE.FogExp2(fogColor, fogDensity);
+  scene.background = bgColor;
 
-  // Sun direction: angled warm key light raking across the south-facing Grand Cliff Face
-  const sunOffset = new THREE.Vector3(62, 76, 58);
+  // Sun direction: subtle azimuth shift per seed keeping warm bright daylight raking across the mountain
+  const baseAzimuth = Math.atan2(62, 58);
+  const sunAzimuth = baseAzimuth + (rng() - 0.5) * 0.72; // ±~20 deg
+  const sunHorizDist = 80 + rng() * 10;
+  const sunHeight = 72 + rng() * 10;
+  const sunOffset = new THREE.Vector3(
+    Math.sin(sunAzimuth) * sunHorizDist,
+    sunHeight,
+    Math.cos(sunAzimuth) * sunHorizDist,
+  );
   const sunDir = sunOffset.clone().normalize();
 
   // 1. Bright alpine gradient sky dome with warm golden horizon glow
-  const skyDome = createSkyDome(sunDir);
+  const skyDome = createSkyDome(sunDir, {
+    zenithColor,
+    midColor,
+    horizonColor,
+    horizonWarmColor,
+    groundColor,
+  });
   group.add(skyDome);
 
   // 2. Crisp alpine three-point lighting with player-tracked tight shadow frustum
@@ -717,7 +777,8 @@ export function buildEnvironment(
   const shadowMapSize = 2048;
   const shadowTexelSize = (shadowExtent * 2) / shadowMapSize;
 
-  const keyLight = new THREE.DirectionalLight(0xfff1d4, 2.38);
+  const keyLightColor = new THREE.Color(0xfff1d4).offsetHSL((rng() - 0.5) * 0.015, 0, (rng() - 0.5) * 0.02);
+  const keyLight = new THREE.DirectionalLight(keyLightColor, 2.38);
   keyLight.position.copy(sunOffset);
   keyLight.castShadow = true;
   keyLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
@@ -740,7 +801,7 @@ export function buildEnvironment(
   const snappedTarget = new THREE.Vector3();
 
   const rimLight = new THREE.DirectionalLight(0x9bc5f4, 0.54);
-  rimLight.position.set(-55, 36, -65);
+  rimLight.position.set(-sunDir.x * 84, 36, -sunDir.z * 84);
   group.add(rimLight);
 
   // 3. Richer sculpted alpine pine trees on gentle lower slopes
@@ -761,13 +822,13 @@ export function buildEnvironment(
     const z = Math.sin(angle) * dist;
 
     // Keep clear of spawn plateau
-    if (Math.hypot(x - terrain.spawnPoint.x, z - terrain.spawnPoint.z) < 10.5) continue;
+    if (Math.hypot(x - sp.x, z - sp.z) < 10.5) continue;
 
-    // Keep clear sightline corridor straight from spawn (0, 32) toward the Grand Sheer Cliff Face
-    if (Math.abs(x) < 13.5 && z > 10 && z < 38) continue;
+    // Keep clear sightline corridor ~24m ahead of spawn along initialYaw
+    if (isInSpawnCorridor(x, z, sp.x, sp.z, fwdX, fwdZ, 13.5, 24.0, 6.0)) continue;
 
     // Keep clear of all water hole basins
-    if (isNearAnyWaterHole(x, z, 3.0)) continue;
+    if (isNearAnyWaterHole(holes, x, z, 3.0)) continue;
 
     const slope = terrain.getSlopeAt(x, z);
     const h = terrain.getHeightAt(x, z);
@@ -818,8 +879,8 @@ export function buildEnvironment(
     placedTrees.push({ x, z, r: minSpacing });
   }
 
-  // 4. Shared procedural granite texture + bump map for boulders & cliff buttresses
-  const graniteTex = createGraniteTextures();
+  // 4. Shared module-cached procedural granite texture + bump map for boulders & cliff buttresses
+  const graniteTex = getGraniteTextures();
 
   const buttressMat = new THREE.MeshStandardMaterial({
     color: 0x8d97a6,
@@ -842,24 +903,14 @@ export function buildEnvironment(
     flatShading: true,
   });
 
-  const buttressSpecs = [
-    // Flanking Grand Sheer Cliff south wall
-    { x: -30.5, z: 15.5, h: 26, w: 7.5, d: 8.5, tiltX: -0.14, tiltZ: 0.12 },
-    { x: -24.0, z: 18.0, h: 17, w: 5.5, d: 6.0, tiltX: -0.18, tiltZ: 0.06 },
-    { x: 24.5, z: 17.6, h: 20, w: 6.2, d: 6.8, tiltX: -0.16, tiltZ: -0.08 },
-    { x: 30.8, z: 13.8, h: 28, w: 8.0, d: 8.6, tiltX: -0.12, tiltZ: -0.14 },
-    // East & West sheer flanks of the Grand Cliff
-    { x: -33.2, z: -2.0, h: 25, w: 7.2, d: 9.0, tiltX: 0.0, tiltZ: 0.18 },
-    { x: 33.4, z: -1.5, h: 26, w: 7.4, d: 9.2, tiltX: 0.0, tiltZ: -0.18 },
-    // Flanking Twin Spires
-    { x: -56.0, z: 15.0, h: 22, w: 6.6, d: 7.2, tiltX: -0.14, tiltZ: 0.18 },
-    { x: -34.8, z: 13.0, h: 18, w: 5.0, d: 6.0, tiltX: -0.12, tiltZ: -0.15 },
-    { x: 56.5, z: 17.0, h: 24, w: 7.0, d: 7.6, tiltX: -0.16, tiltZ: -0.16 },
-    { x: 35.0, z: 15.5, h: 19, w: 5.4, d: 6.2, tiltX: -0.12, tiltZ: 0.16 },
-  ];
-
-  buttressSpecs.forEach((b, i) => {
-    const mesh = createButtressMesh(i % 2 === 0 ? buttressMat : buttressDarkMat, b.h, b.w, b.d, i * 1.9 + 0.5);
+  terrain.buttressAnchors.forEach((b, i) => {
+    const mesh = createButtressMesh(
+      i % 2 === 0 ? buttressMat : buttressDarkMat,
+      b.h,
+      b.w,
+      b.d,
+      i * 1.9 + 0.5 + (terrain.seedInt % 97) * 0.13,
+    );
     const groundY = terrain.getHeightAt(b.x, b.z);
     mesh.position.set(b.x, groundY + b.h * 0.28 - 3.5, b.z);
     mesh.rotation.set(b.tiltX, rng() * Math.PI, b.tiltZ);
@@ -907,15 +958,30 @@ export function buildEnvironment(
   boulderGroup.name = 'alpine-boulders';
   group.add(boulderGroup);
   let boulderIdx = 0;
+  const maxBoulderR = terrain.worldRadius - 10;
+  const cliffZones = terrain.cliffZones;
 
   for (let i = 0; i < 65; i++) {
-    const isNearCliff = i < 28;
-    const x = isNearCliff ? (rng() - 0.5) * 86 : Math.cos(rng() * Math.PI * 2) * (16 + rng() * 68);
-    const z = isNearCliff ? 15 + rng() * 11 : Math.sin(rng() * Math.PI * 2) * (16 + rng() * 68);
+    const isNearCliff = i < 28 && cliffZones.length > 0;
+    let x: number;
+    let z: number;
+    if (isNearCliff) {
+      const cz = cliffZones[Math.floor(rng() * cliffZones.length)];
+      const ang = rng() * Math.PI * 2;
+      const dist = cz.radius * (0.72 + rng() * 0.58);
+      x = cz.x + Math.cos(ang) * dist;
+      z = cz.z + Math.sin(ang) * dist;
+    } else {
+      const ang = rng() * Math.PI * 2;
+      const dist = 16 + rng() * Math.max(12, maxBoulderR - 16);
+      x = Math.cos(ang) * dist;
+      z = Math.sin(ang) * dist;
+    }
 
-    if (Math.hypot(x - terrain.spawnPoint.x, z - terrain.spawnPoint.z) < 6.5) continue;
-    if (Math.abs(x) < 4.5 && z > 20 && z < 34) continue;
-    if (isNearAnyWaterHole(x, z, 2.2)) continue;
+    if (Math.hypot(x, z) > maxBoulderR) continue;
+    if (Math.hypot(x - sp.x, z - sp.z) < 6.5) continue;
+    if (isInSpawnCorridor(x, z, sp.x, sp.z, fwdX, fwdZ, 4.5, 14.0, 3.0)) continue;
+    if (isNearAnyWaterHole(holes, x, z, 2.2)) continue;
 
     const h = terrain.getHeightAt(x, z);
     const slope = terrain.getSlopeAt(x, z);
@@ -933,7 +999,7 @@ export function buildEnvironment(
   }
 
   // Water hole shoreline stones (grounded smoothly on gentle banks only)
-  for (const hole of WATER_HOLES) {
+  for (const hole of holes) {
     const stoneCount = Math.max(6, Math.round(hole.radius * 1.1));
     for (let i = 0; i < stoneCount; i++) {
       const ang = (i / stoneCount) * Math.PI * 2 + rng() * 0.4;
@@ -976,6 +1042,8 @@ export function buildEnvironment(
   const alignQuat = new THREE.Quaternion();
   const yawQuat = new THREE.Quaternion();
   const tmpColor = new THREE.Color();
+  const clumpOffsetX = rng() * Math.PI * 2;
+  const clumpOffsetZ = rng() * Math.PI * 2;
 
   // 6a) ~2,200 short ambient meadow grass tufts (0.18m-0.34m tall)
   const tuftCount = 2200;
@@ -1004,10 +1072,11 @@ export function buildEnvironment(
     const z = Math.sin(angle) * dist;
 
     // Outside all water hole radii + 0.8m
-    if (isNearAnyWaterHole(x, z, 0.8)) continue;
+    if (isNearAnyWaterHole(holes, x, z, 0.8)) continue;
 
     // Natural clumping modulation so meadows feel organic instead of uniform noise
-    const clump = Math.sin(x * 0.19 + Math.cos(z * 0.14) * 1.6) * Math.cos(z * 0.17 - x * 0.09);
+    const clump = Math.sin(x * 0.19 + clumpOffsetX + Math.cos(z * 0.14 + clumpOffsetZ) * 1.6)
+      * Math.cos(z * 0.17 + clumpOffsetZ - x * 0.09);
     if (clump < -0.52 && rng() < 0.72) continue;
 
     const h = terrain.getHeightAt(x, z);
@@ -1069,9 +1138,9 @@ export function buildEnvironment(
     const x = Math.cos(angle) * dist;
     const z = Math.sin(angle) * dist;
 
-    if (isNearAnyWaterHole(x, z, 0.9)) continue;
+    if (isNearAnyWaterHole(holes, x, z, 0.9)) continue;
     // Keep exact spawn hoof area clear
-    if (Math.hypot(x - terrain.spawnPoint.x, z - terrain.spawnPoint.z) < 2.2) continue;
+    if (Math.hypot(x - sp.x, z - sp.z) < 2.2) continue;
 
     const h = terrain.getHeightAt(x, z);
     if (h <= 3.2 || h >= 15.0) continue;
@@ -1079,7 +1148,7 @@ export function buildEnvironment(
     if (slope >= 0.22) continue;
 
     // Gentle sunlit clustering bias
-    const patch = Math.sin(x * 0.16 - 0.8) * Math.sin(z * 0.18 + 1.1);
+    const patch = Math.sin(x * 0.16 - 0.8 + clumpOffsetX) * Math.sin(z * 0.18 + 1.1 + clumpOffsetZ);
     if (patch < -0.2 && rng() < 0.78) continue;
 
     terrain.getNormalAt(x, z, surfNorm);
@@ -1095,7 +1164,7 @@ export function buildEnvironment(
     flowerPetalMesh.setMatrixAt(placedFlowers, dummy.matrix);
 
     // Pick species palette with mild local grouping
-    const speciesIdx = Math.floor(Math.abs(Math.sin(x * 0.08 + z * 0.07)) * 4 + rng() * 0.9) % flowerColors.length;
+    const speciesIdx = Math.floor(Math.abs(Math.sin(x * 0.08 + z * 0.07 + clumpOffsetX)) * 4 + rng() * 0.9) % flowerColors.length;
     tmpColor.setHex(flowerColors[speciesIdx]);
     flowerPetalMesh.setColorAt(placedFlowers, tmpColor);
     placedFlowers++;
@@ -1113,7 +1182,7 @@ export function buildEnvironment(
     uTime: { value: 0 },
     uDeepColor: { value: new THREE.Color(0x1f6e8c) },
     uShallowColor: { value: new THREE.Color(0x55b6c4) },
-    uSkyColor: { value: new THREE.Color(0xd7edff) },
+    uSkyColor: { value: fogColor.clone().lerp(new THREE.Color(0xd7edff), 0.5) },
     uSunDir: { value: sunDir.clone() },
   };
   const pondMat = new THREE.ShaderMaterial({
@@ -1164,7 +1233,7 @@ export function buildEnvironment(
       }
     `,
   });
-  for (const hole of WATER_HOLES) {
+  for (const hole of holes) {
     const waterGeo = new THREE.CircleGeometry(hole.radius, 40);
     waterGeo.rotateX(-Math.PI / 2);
     const waterMesh = new THREE.Mesh(waterGeo, pondMat);
@@ -1230,6 +1299,35 @@ export function buildEnvironment(
         c.mesh.position.z = Math.sin(a) * c.radius - 6;
         c.mesh.position.y = c.y + Math.sin(elapsed * 0.32 + c.bobPhase) * 0.9;
       }
+    },
+    dispose() {
+      scene.remove(group);
+      const disposedGeos = new Set<THREE.BufferGeometry>();
+      const disposedMats = new Set<THREE.Material>();
+
+      group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {
+          const geo = obj.geometry;
+          if (geo && !disposedGeos.has(geo)) {
+            geo.dispose();
+            disposedGeos.add(geo);
+          }
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const mat of mats) {
+            if (mat && !disposedMats.has(mat)) {
+              mat.dispose();
+              disposedMats.add(mat);
+            }
+          }
+        }
+        if (obj instanceof THREE.Light) {
+          obj.dispose();
+        }
+      });
+
+      // Dispose per-build bark textures; NEVER dispose module-cached graniteTex
+      pineAssets.barkMap.dispose();
+      pineAssets.barkBump.dispose();
     },
   };
 }

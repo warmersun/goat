@@ -6,12 +6,13 @@ import type {
   ResourceNode,
   ResourceQuery,
   TerrainQuery,
+  WaterHole,
 } from '../types';
 
-import { WATER_HOLES } from './terrain';
+import { createSeededRng, deriveSubSeed } from './mapSeed';
 
-function isNearAnyWaterHole(x: number, z: number, margin: number): boolean {
-  for (const hole of WATER_HOLES) {
+function isNearAnyWaterHole(holes: readonly WaterHole[], x: number, z: number, margin: number): boolean {
+  for (const hole of holes) {
     if (Math.hypot(x - hole.x, z - hole.z) < hole.radius + margin) return true;
   }
   return false;
@@ -25,16 +26,6 @@ const SALT_REGROW_RATE = 0.018; // ~55s full regrowth
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
-}
-
-function createRng(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s += 0x6d2b79f5;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 /** Tapered curved grass blade geometry with vertex colors (deep emerald base -> sunlit golden tip) */
@@ -114,8 +105,8 @@ interface VisualEntry {
 
 export class ResourceSystem implements ResourceQuery {
   private readonly scene: THREE.Scene;
-  private readonly terrain: TerrainQuery;
-  private readonly obstacles?: ObstacleQuery;
+  private terrain: TerrainQuery;
+  private obstacles?: ObstacleQuery;
   private readonly container: THREE.Group;
   private readonly entries: VisualEntry[] = [];
   private readonly nodes: ResourceNode[] = [];
@@ -165,46 +156,118 @@ export class ResourceSystem implements ResourceQuery {
     this.populate();
   }
 
+  private clearEntries(): void {
+    for (const entry of this.entries) {
+      this.container.remove(entry.group);
+      // Dispose per-node materials created for each salt lick; shared assets stay alive until dispose()
+      entry.crystalMat?.dispose();
+      entry.beaconMat?.dispose();
+    }
+    this.entries.length = 0;
+    this.nodes.length = 0;
+    this.nodeById.clear();
+  }
+
+  rebuild(terrain: TerrainQuery, obstacles?: ObstacleQuery): void {
+    this.clearEntries();
+    this.terrain = terrain;
+    this.obstacles = obstacles;
+    this.populate();
+  }
+
+  dispose(): void {
+    this.clearEntries();
+    this.scene.remove(this.container);
+    this.grassBladeGeo.dispose();
+    this.grassBladeMat.dispose();
+    this.grassMoundGeo.dispose();
+    this.grassMoundMat.dispose();
+    this.saltBaseGeo.dispose();
+    this.saltBaseMat.dispose();
+    this.saltCrystalGeo.dispose();
+    this.saltGlowTex.dispose();
+  }
+
   private populate(): void {
-    const rng = createRng(90421);
+    const rng = createSeededRng(deriveSubSeed(this.terrain.seedInt, 0x524553));
     const sp = this.terrain.spawnPoint;
+    const maxPlaceR = Math.max(24, this.terrain.worldRadius - 12);
+    const scanMaxR = Math.max(22, this.terrain.worldRadius - 14);
+    const holes = this.terrain.waterHoles;
+
+    // Orient guaranteed near-spawn discovery spots relative to initialYaw
+    // (forward vector convention: (sin(yaw), cos(yaw)))
+    const fwdX = Math.sin(this.terrain.initialYaw);
+    const fwdZ = Math.cos(this.terrain.initialYaw);
+    const offsetFromSpawn = (angleRel: number, dist: number): { x: number; z: number } => {
+      const sinA = Math.sin(angleRel);
+      const cosA = Math.cos(angleRel);
+      const dirX = fwdX * cosA + fwdZ * sinA;
+      const dirZ = -fwdX * sinA + fwdZ * cosA;
+      return { x: sp.x + dirX * dist, z: sp.z + dirZ * dist };
+    };
 
     // -------------------------------------------------------------------------
     // 1) 40 SWAYING MULTI-BLADE GRASS PATCHES
-    // Guarantee at least 4 grass patches within 8–14m of spawn (0, 32)!
+    // Guarantee 4 grass patches within 8–14m of spawnPoint!
     // -------------------------------------------------------------------------
     const grassPositions: Array<{ x: number; z: number }> = [];
 
     const guaranteedGrassTargets = [
-      { x: sp.x + 6.5, z: sp.z - 6.8 },  // ~9.4m NE of spawn
-      { x: sp.x - 8.2, z: sp.z - 5.2 },  // ~9.7m NW of spawn
-      { x: sp.x + 10.2, z: sp.z + 3.8 }, // ~10.9m E of spawn
-      { x: sp.x - 4.0, z: sp.z + 10.8 }, // ~11.5m S of spawn
+      offsetFromSpawn(0.55, 9.2 + rng() * 2.2),   // ~9–11m front-right
+      offsetFromSpawn(-0.62, 9.0 + rng() * 2.2),  // ~9–11m front-left
+      offsetFromSpawn(1.62, 10.2 + rng() * 2.4),  // ~10–13m right flank
+      offsetFromSpawn(-2.12, 10.2 + rng() * 2.4), // ~10–13m back-left flank
     ];
 
     for (const target of guaranteedGrassTargets) {
-      const snapped = this.findNearestValidSpot(target.x, target.z, 0.28, 3.0, 20, 5.0);
-      if (snapped) grassPositions.push(snapped);
+      const snapped = this.findNearestValidSpot(target.x, target.z, 0.28, 2.8, 22, 6.5, 0.95, 0.8);
+      if (snapped && !grassPositions.some((p) => Math.hypot(p.x - snapped.x, p.z - snapped.z) < 3.6)) {
+        grassPositions.push(snapped);
+      }
     }
 
-    let attempts = 0;
-    while (grassPositions.length < GRASS_COUNT && attempts < 1800) {
-      attempts++;
+    // Extra ring search near spawn if any of the 4 guaranteed patches got blocked
+    let nearGrassTries = 0;
+    while (grassPositions.length < 4 && nearGrassTries < 160) {
+      nearGrassTries++;
       const angle = rng() * Math.PI * 2;
-      const rad = 10 + Math.sqrt(rng()) * (this.terrain.worldRadius - 18);
-      const x = Math.cos(angle) * rad;
-      const z = Math.sin(angle) * rad;
-
-      if (isNearAnyWaterHole(x, z, 0.6)) continue;
-
+      const dist = 8.0 + rng() * 6.0;
+      const x = sp.x + Math.cos(angle) * dist;
+      const z = sp.z + Math.sin(angle) * dist;
+      if (Math.hypot(x, z) >= maxPlaceR) continue;
+      if (isNearAnyWaterHole(holes, x, z, 0.8)) continue;
       const h = this.terrain.getHeightAt(x, z);
       const slope = this.terrain.getSlopeAt(x, z);
-      if (slope >= 0.28 || h < 3.0 || h > 22) continue;
+      if (slope > 0.34 || h < 2.6 || h > 24) continue;
       if (this.obstacles?.isInsideAny(x, h, z, 0.95)) continue;
-
-      if (grassPositions.some((p) => Math.hypot(p.x - x, p.z - z) < 5.4)) continue;
+      if (grassPositions.some((p) => Math.hypot(p.x - x, p.z - z) < 3.6)) continue;
       grassPositions.push({ x, z });
     }
+
+    const fillGrass = (maxAttempts: number, minDist: number, maxSlope: number, maxH: number) => {
+      let tries = 0;
+      while (grassPositions.length < GRASS_COUNT && tries < maxAttempts) {
+        tries++;
+        const angle = rng() * Math.PI * 2;
+        const rad = 8 + Math.sqrt(rng()) * (maxPlaceR - 8);
+        const x = Math.cos(angle) * rad;
+        const z = Math.sin(angle) * rad;
+
+        if (isNearAnyWaterHole(holes, x, z, 0.65)) continue;
+
+        const h = this.terrain.getHeightAt(x, z);
+        const slope = this.terrain.getSlopeAt(x, z);
+        if (slope >= maxSlope || h < 2.9 || h > maxH) continue;
+        if (this.obstacles?.isInsideAny(x, h, z, 0.95)) continue;
+
+        if (grassPositions.some((p) => Math.hypot(p.x - x, p.z - z) < minDist)) continue;
+        grassPositions.push({ x, z });
+      }
+    };
+
+    fillGrass(1800, 5.4, 0.28, 22);
+    if (grassPositions.length < GRASS_COUNT) fillGrass(1200, 3.8, 0.36, 26);
 
     grassPositions.forEach((p, idx) => {
       this.createGrassPatch(`grass-${idx + 1}`, p.x, p.z, rng);
@@ -212,21 +275,20 @@ export class ResourceSystem implements ResourceQuery {
 
     // -------------------------------------------------------------------------
     // 2) 20 SHIMMERING CRYSTALLINE SALT LICKS
-    // - 2 accessible outcrops within 16–22m of spawn (0, 32)
-    // - >= 12 perched RIGHT ON near-vertical cliff faces & narrow high ledges
-    //   (slope >= 0.42 OR y >= 16)!
-    // - Remaining 6 on rugged rock outcrops / spire flanks / escarpment
+    // - 2 accessible outcrops within 16–22m of spawnPoint
+    // - >= 12 dramatic cliff/spire salt licks across cliffZones & steep walls
+    // - Remaining up to 20 on rugged rock outcrops / escarpments
     // -------------------------------------------------------------------------
     const saltPositions: Array<{ x: number; z: number; h: number; slope: number }> = [];
 
     // 2a) Two guaranteed accessible discovery salt licks near spawn (16–22m away)
     const nearSaltTargets = [
-      { x: sp.x + 11.5, z: sp.z - 13.8 }, // ~18.0m NE near lower cliff base
-      { x: sp.x - 13.0, z: sp.z - 11.5 }, // ~17.3m NW toward rock flank
+      offsetFromSpawn(0.46, 17.5 + rng() * 2.2),  // ~17.5–19.7m front-right
+      offsetFromSpawn(-0.56, 17.0 + rng() * 2.4), // ~17.0–19.4m front-left
     ];
     for (const target of nearSaltTargets) {
-      const snapped = this.findNearestValidSpot(target.x, target.z, 0.52, 3.2, 24, 5.5, 1.15);
-      if (snapped) {
+      const snapped = this.findNearestValidSpot(target.x, target.z, 0.52, 3.0, 26, 7.5, 1.15, 1.6);
+      if (snapped && !saltPositions.some((p) => Math.hypot(p.x - snapped.x, p.z - snapped.z) < 5.0)) {
         saltPositions.push({
           x: snapped.x,
           z: snapped.z,
@@ -236,66 +298,138 @@ export class ResourceSystem implements ResourceQuery {
       }
     }
 
-    // 2b) Collect candidate near-vertical cliff wall & high ledge points
-    const cliffCandidates: Array<{ x: number; z: number; h: number; slope: number }> = [];
-    for (let z = -28; z <= 22; z += 2.2) {
-      for (let x = -56; x <= 56; x += 2.2) {
-        const h = this.terrain.getHeightAt(x, z);
-        const slope = this.terrain.getSlopeAt(x, z);
-        const isMainCliff = Math.abs(x) < 34 && z > -22 && z < 19;
-        const isWestSpire = Math.hypot(x + 46, z - 6) < 15.5;
-        const isEastSpire = Math.hypot(x - 46, z - 8) < 15.5;
-        if (!isMainCliff && !isWestSpire && !isEastSpire) continue;
+    let nearSaltTries = 0;
+    while (saltPositions.length < 2 && nearSaltTries < 160) {
+      nearSaltTries++;
+      const angle = rng() * Math.PI * 2;
+      const dist = 16.0 + rng() * 6.0;
+      const x = sp.x + Math.cos(angle) * dist;
+      const z = sp.z + Math.sin(angle) * dist;
+      if (Math.hypot(x, z) >= maxPlaceR) continue;
+      if (isNearAnyWaterHole(holes, x, z, 1.6)) continue;
+      const h = this.terrain.getHeightAt(x, z);
+      const slope = this.terrain.getSlopeAt(x, z);
+      if (slope > 0.62 || h < 2.8 || h > 30) continue;
+      if (this.obstacles?.isInsideAny(x, h, z, 1.15)) continue;
+      if (saltPositions.some((p) => Math.hypot(p.x - x, p.z - z) < 5.0)) continue;
+      saltPositions.push({ x, z, h, slope });
+    }
 
-        if ((slope >= 0.42 && h >= 10.5 && h <= 46) || (h >= 16.5 && h <= 49 && slope <= 0.88)) {
-          if (this.obstacles?.isInsideAny(x, h, z, 1.15)) continue;
-          cliffCandidates.push({ x, z, h, slope });
+    const nearSaltCount = saltPositions.length;
+
+    // 2b) Collect cliff/spire candidates across cliffZones AND general steep walls
+    type SaltCandidate = { x: number; z: number; h: number; slope: number; zoneIdx: number };
+    const zoneCandidates: SaltCandidate[] = [];
+    const generalSteepCandidates: SaltCandidate[] = [];
+    const cliffZones = this.terrain.cliffZones;
+    const scanStep = 2.6;
+
+    for (let z = -scanMaxR; z <= scanMaxR; z += scanStep) {
+      for (let x = -scanMaxR; x <= scanMaxR; x += scanStep) {
+        if (Math.hypot(x, z) >= scanMaxR) continue;
+        if (isNearAnyWaterHole(holes, x, z, 1.6)) continue;
+
+        const h = this.terrain.getHeightAt(x, z);
+        if (h < 10.5 || h > 50) continue;
+        const slope = this.terrain.getSlopeAt(x, z);
+        const isSteepWall = slope >= 0.42 && h >= 10.5 && h <= 50;
+        const isHighLedge = h >= 16.5 && h <= 50 && slope <= 0.88;
+        if (!isSteepWall && !isHighLedge) continue;
+
+        // Check membership in any terrain cliff zone
+        let matchedZone = -1;
+        for (let zi = 0; zi < cliffZones.length; zi++) {
+          const cz = cliffZones[zi];
+          if (Math.hypot(x - cz.x, z - cz.z) <= cz.radius + 4.0 && h >= Math.max(10.5, cz.minHeight * 0.72)) {
+            matchedZone = zi;
+            break;
+          }
+        }
+
+        if (matchedZone === -1 && !isSteepWall) continue;
+        if (this.obstacles?.isInsideAny(x, h, z, 1.15)) continue;
+
+        if (matchedZone >= 0) {
+          zoneCandidates.push({ x, z, h, slope, zoneIdx: matchedZone });
+        }
+        if (isSteepWall) {
+          generalSteepCandidates.push({ x, z, h, slope, zoneIdx: matchedZone });
         }
       }
     }
 
-    // Prefer iconic south-facing cliff face & twin spire faces for high visibility
-    const pickCliffSalt = (predicate: (c: { x: number; z: number; h: number; slope: number }) => boolean, count: number, minDist = 7.0) => {
-      const pool = cliffCandidates.filter(predicate);
+    const targetCliffSalts = 12;
+    let cliffSaltAdded = 0;
+
+    const pickFromPool = (pool: SaltCandidate[], maxToAdd: number, minDist: number): number => {
       let tries = 0;
       let added = 0;
-      while (added < count && tries < 600 && pool.length > 0) {
+      while (added < maxToAdd && cliffSaltAdded < targetCliffSalts && tries < 400 && pool.length > 0) {
         tries++;
         const cand = pool[Math.floor(rng() * pool.length)];
         if (saltPositions.some((p) => Math.hypot(p.x - cand.x, p.z - cand.z) < minDist)) continue;
-        saltPositions.push(cand);
+        saltPositions.push({ x: cand.x, z: cand.z, h: cand.h, slope: cand.slope });
         added++;
+        cliffSaltAdded++;
+      }
+      return added;
+    };
+
+    // Distribute cliff salt licks across every cliff zone so all archetypes look dramatic
+    if (cliffZones.length > 0) {
+      const perZoneQuota = Math.max(1, Math.floor(targetCliffSalts / cliffZones.length));
+      for (let zi = 0; zi < cliffZones.length && cliffSaltAdded < targetCliffSalts; zi++) {
+        const pool = zoneCandidates.filter((c) => c.zoneIdx === zi);
+        const steepPool = pool.filter((c) => c.slope >= 0.42);
+        const addedSteep = pickFromPool(steepPool, perZoneQuota, 7.2);
+        if (addedSteep < perZoneQuota) {
+          pickFromPool(pool, perZoneQuota - addedSteep, 7.2);
+        }
+      }
+    }
+
+    // Top up to >= 12 dramatic cliff/spire salt licks from zone candidates, then general steep walls
+    if (cliffSaltAdded < targetCliffSalts) {
+      pickFromPool(zoneCandidates, targetCliffSalts - cliffSaltAdded, 7.2);
+    }
+    if (cliffSaltAdded < targetCliffSalts) {
+      pickFromPool(generalSteepCandidates, targetCliffSalts - cliffSaltAdded, 7.2);
+    }
+    if (cliffSaltAdded < targetCliffSalts) {
+      pickFromPool(generalSteepCandidates, targetCliffSalts - cliffSaltAdded, 5.8);
+    }
+    if (cliffSaltAdded < targetCliffSalts) {
+      pickFromPool(zoneCandidates, targetCliffSalts - cliffSaltAdded, 5.2);
+    }
+    if (cliffSaltAdded < targetCliffSalts) {
+      pickFromPool(generalSteepCandidates, targetCliffSalts - cliffSaltAdded, 4.4);
+    }
+
+    // 2c) Fill remaining up to SALT_COUNT with rocky ridges/escarpment outcrops
+    const fillOutcropSalt = (maxAttempts: number, minDist: number, minH: number, preferRocky: boolean) => {
+      let tries = 0;
+      while (saltPositions.length < SALT_COUNT && tries < maxAttempts) {
+        tries++;
+        const angle = rng() * Math.PI * 2;
+        const rad = 14 + Math.sqrt(rng()) * Math.max(12, maxPlaceR - 14);
+        const x = Math.cos(angle) * rad;
+        const z = Math.sin(angle) * rad;
+        if (isNearAnyWaterHole(holes, x, z, 2.2)) continue;
+
+        const h = this.terrain.getHeightAt(x, z);
+        const slope = this.terrain.getSlopeAt(x, z);
+        if (h < minH || h > 52) continue;
+        if (preferRocky && slope < 0.25 && h < 11.5) continue;
+        if (this.obstacles?.isInsideAny(x, h, z, 1.15)) continue;
+        if (saltPositions.length < nearSaltCount + targetCliffSalts && slope < 0.42 && h < 16) continue;
+        if (saltPositions.some((p) => Math.hypot(p.x - x, p.z - z) < minDist)) continue;
+
+        saltPositions.push({ x, z, h, slope });
       }
     };
 
-    // 6 dramatic salt licks directly on the looming south face & switchback ledges of the Grand Cliff
-    pickCliffSalt((c) => Math.abs(c.x) < 28 && c.z > 2 && c.z < 18 && (c.slope >= 0.42 || c.h >= 16), 6, 7.2);
-    // 2 summit / upper ridge cliff salt licks
-    pickCliffSalt((c) => Math.abs(c.x) < 22 && c.z >= -18 && c.z <= 5 && c.h >= 34, 2, 8.0);
-    // 2 on West Sheer Spire
-    pickCliffSalt((c) => Math.hypot(c.x + 46, c.z - 6) < 15 && (c.slope >= 0.42 || c.h >= 18), 2, 7.5);
-    // 2 on East Sheer Spire
-    pickCliffSalt((c) => Math.hypot(c.x - 46, c.z - 8) < 15 && (c.slope >= 0.42 || c.h >= 18), 2, 7.5);
-
-    // Fill any remaining up to SALT_COUNT with rocky ridges/escarpment outcrops
-    attempts = 0;
-    while (saltPositions.length < SALT_COUNT && attempts < 1400) {
-      attempts++;
-      const angle = rng() * Math.PI * 2;
-      const rad = 22 + rng() * 48;
-      const x = Math.cos(angle) * rad;
-      const z = Math.sin(angle) * rad;
-      if (isNearAnyWaterHole(x, z, 2.6)) continue;
-
-      const h = this.terrain.getHeightAt(x, z);
-      const slope = this.terrain.getSlopeAt(x, z);
-      if (h < 5.5 || h > 52) continue;
-      if (this.obstacles?.isInsideAny(x, h, z, 1.15)) continue;
-      if (saltPositions.length < 12 && slope < 0.42 && h < 16) continue;
-      if (saltPositions.some((p) => Math.hypot(p.x - x, p.z - z) < 7.5)) continue;
-
-      saltPositions.push({ x, z, h, slope });
-    }
+    fillOutcropSalt(1400, 7.5, 5.5, true);
+    if (saltPositions.length < SALT_COUNT) fillOutcropSalt(1000, 5.5, 4.0, false);
 
     saltPositions.slice(0, SALT_COUNT).forEach((p, idx) => {
       this.createSaltLick(`salt-${idx + 1}`, p.x, p.z, rng);
@@ -310,14 +444,20 @@ export class ResourceSystem implements ResourceQuery {
     maxY: number,
     searchRadius: number,
     obstacleMargin = 0.95,
+    waterMargin = 0.8,
   ): { x: number; z: number } | null {
+    const maxPlaceR = Math.max(24, this.terrain.worldRadius - 12);
+    const holes = this.terrain.waterHoles;
+
+    // Strict pass
     for (let r = 0; r <= searchRadius; r += 0.9) {
       const steps = r === 0 ? 1 : 12;
       for (let i = 0; i < steps; i++) {
         const a = (i / steps) * Math.PI * 2;
         const x = tx + Math.cos(a) * r;
         const z = tz + Math.sin(a) * r;
-        if (isNearAnyWaterHole(x, z, 0.6)) continue;
+        if (Math.hypot(x, z) >= maxPlaceR) continue;
+        if (isNearAnyWaterHole(holes, x, z, waterMargin)) continue;
         const h = this.terrain.getHeightAt(x, z);
         const slope = this.terrain.getSlopeAt(x, z);
         if (slope <= maxSlope && h >= minY && h <= maxY) {
@@ -326,7 +466,27 @@ export class ResourceSystem implements ResourceQuery {
         }
       }
     }
-    return { x: tx, z: tz };
+
+    // Relaxed pass (still strictly outside waterHoles, obstacles, and world margin)
+    const relaxedRadius = searchRadius + 4.0;
+    for (let r = 0; r <= relaxedRadius; r += 1.2) {
+      const steps = r === 0 ? 1 : 14;
+      for (let i = 0; i < steps; i++) {
+        const a = (i / steps) * Math.PI * 2;
+        const x = tx + Math.cos(a) * r;
+        const z = tz + Math.sin(a) * r;
+        if (Math.hypot(x, z) >= maxPlaceR) continue;
+        if (isNearAnyWaterHole(holes, x, z, waterMargin)) continue;
+        const h = this.terrain.getHeightAt(x, z);
+        const slope = this.terrain.getSlopeAt(x, z);
+        if (slope <= Math.max(maxSlope, 0.72) && h >= 2.2) {
+          if (this.obstacles?.isInsideAny(x, h, z, obstacleMargin)) continue;
+          return { x, z };
+        }
+      }
+    }
+
+    return null;
   }
 
   private createGrassPatch(id: string, x: number, z: number, rng: () => number): void {

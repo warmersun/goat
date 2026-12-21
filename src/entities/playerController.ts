@@ -58,10 +58,10 @@ export class PlayerController {
   readonly state: PlayerState;
   readonly rig: GoatRig;
 
-  private readonly terrain: TerrainQuery;
+  private terrain: TerrainQuery;
   private readonly sound: SoundSystem;
   private readonly particles: ParticleSystem;
-  private readonly obstacles?: ObstacleQuery;
+  private obstacles?: ObstacleQuery;
   private readonly tempPushNormal = new THREE.Vector3();
 
   private readonly keys = new Set<string>();
@@ -180,6 +180,11 @@ export class PlayerController {
     window.addEventListener('blur', this.onBlur);
 
     this.syncRigTransform(0.016, true);
+  }
+
+  setWorld(terrain: TerrainQuery, obstacles?: ObstacleQuery): void {
+    this.terrain = terrain;
+    this.obstacles = obstacles;
   }
 
   reset(): void {

@@ -146,11 +146,11 @@ interface ActiveInteraction {
 
 export class NpcGoatSystem {
   private readonly scene: THREE.Scene;
-  private readonly terrain: TerrainQuery;
+  private terrain: TerrainQuery;
   private readonly createGoatMesh: CreateGoatMeshFn;
   private readonly sound: SoundSystem;
   private readonly particles: ParticleSystem;
-  private readonly obstacles?: ObstacleQuery;
+  private obstacles?: ObstacleQuery;
 
   private goats: NpcGoat[] = [];
   private active: ActiveInteraction | null = null;
@@ -1364,10 +1364,16 @@ export class NpcGoatSystem {
     return { type: 'mate', timer: t, subphase };
   }
 
+  setWorld(terrain: TerrainQuery, obstacles?: ObstacleQuery): void {
+    this.terrain = terrain;
+    this.obstacles = obstacles;
+  }
+
   reset(): void {
     this.active = null;
     this.respawnTimers = [];
     this.threats = [];
+    this.npcBleatCooldown = 0;
     for (const g of this.goats) {
       this.scene.remove(g.rig.group);
     }

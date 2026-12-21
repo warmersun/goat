@@ -2,6 +2,8 @@ import type {
   CrowStatus,
   DangerInfo,
   InteractPrompt,
+  MapArchetype,
+  MapInfo,
   MinimapBlip,
   PlayerState,
   PredatorKind,
@@ -13,6 +15,7 @@ export interface HudCallbacks {
   onStart: () => void;
   onRestart: () => void;
   onToggleMute: () => boolean;
+  onNewMap: (seed?: string) => void;
 }
 
 export type ToastTone = 'info' | 'good' | 'love' | 'danger';
@@ -104,6 +107,28 @@ const SCOPED_CSS = `
   text-shadow: 0 0 10px rgba(52, 211, 153, 0.55);
 }
 
+.telemetry-map {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: rgba(186, 230, 253, 0.84);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  font-variant-numeric: tabular-nums;
+}
+
+.telemetry-map.hidden {
+  display: none;
+}
+
+.hud-telemetry.on-cliff .telemetry-map {
+  color: rgba(167, 243, 208, 0.9);
+  border-top-color: rgba(110, 231, 183, 0.24);
+}
+
 .hud-telemetry.on-cliff .cliff-grip-banner {
   display: flex;
 }
@@ -159,12 +184,12 @@ const SCOPED_CSS = `
 .title-crest {
   display: flex;
   justify-content: center;
-  margin: 0 auto 6px;
+  margin: 0 auto 4px;
 }
 
 .title-crest svg {
-  width: 72px;
-  height: 46px;
+  width: 60px;
+  height: 38px;
   filter: drop-shadow(0 4px 14px rgba(103, 232, 249, 0.35));
 }
 
@@ -172,14 +197,14 @@ const SCOPED_CSS = `
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 6px;
-  margin: 0 0 12px;
+  gap: 5px;
+  margin: 0 0 9px;
 }
 
 .feature-chip {
-  padding: 3px 9px;
+  padding: 2.5px 8px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   color: #e0f2fe;
   background: rgba(14, 116, 144, 0.28);
@@ -192,12 +217,12 @@ const SCOPED_CSS = `
     rgba(8, 18, 30, 0.14) 0%,
     rgba(6, 14, 24, 0.38) 100%
   );
-  padding: 16px;
+  padding: 14px;
 }
 
 .overlay-card {
   width: min(560px, 94vw);
-  padding: 20px 26px 22px;
+  padding: 16px 24px 18px;
   background: rgba(10, 18, 30, 0.72);
   max-height: 94vh;
   overflow-y: auto;
@@ -206,29 +231,29 @@ const SCOPED_CSS = `
 }
 
 .overlay-card .title-eyebrow {
-  margin-bottom: 4px;
+  margin-bottom: 3px;
   font-size: 10px;
 }
 
 .overlay-card .title-heading {
-  margin: 0 0 6px;
-  font-size: clamp(24px, 3.3vw, 32px);
+  margin: 0 0 5px;
+  font-size: clamp(23px, 3.1vw, 30px);
 }
 
 .overlay-card .title-subtitle {
-  margin: 0 0 12px;
-  font-size: 13px;
-  line-height: 1.4;
+  margin: 0 0 9px;
+  font-size: 12.5px;
+  line-height: 1.35;
 }
 
 .controls-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 10px;
-  margin: 0 0 12px;
-  padding: 10px 12px;
+  gap: 5px 10px;
+  margin: 0 0 9px;
+  padding: 8px 11px;
   text-align: left;
-  font-size: 12px;
+  font-size: 11.5px;
   background: rgba(255, 255, 255, 0.045);
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.09);
@@ -249,16 +274,132 @@ const SCOPED_CSS = `
 }
 
 .overlay-card .goals-summary {
-  margin: 0 0 16px;
-  padding: 9px 12px;
-  font-size: 12px;
-  line-height: 1.45;
+  margin: 0 0 10px;
+  padding: 7px 11px;
+  font-size: 11.5px;
+  line-height: 1.38;
 }
 
 .overlay-card .primary-btn {
-  min-width: 176px;
-  padding: 11px 28px;
-  font-size: 14px;
+  min-width: 172px;
+  padding: 10px 26px;
+  font-size: 13.5px;
+}
+
+.secondary-btn {
+  pointer-events: auto;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 999px;
+  border: 1px solid rgba(186, 230, 253, 0.32);
+  background: rgba(15, 32, 52, 0.78);
+  color: #e0f2fe;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.secondary-btn:hover {
+  background: rgba(26, 52, 82, 0.88);
+  border-color: rgba(186, 230, 253, 0.56);
+  transform: translateY(-1px);
+}
+
+.secondary-btn:active {
+  transform: translateY(0);
+}
+
+/* Title Map Picker */
+.map-picker {
+  margin: 0 0 11px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  background: rgba(15, 29, 46, 0.58);
+  border: 1px solid rgba(125, 211, 252, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+}
+
+.map-picker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.map-picker-name {
+  font-size: 12px;
+  font-weight: 800;
+  color: #f0f9ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.map-picker-archetype {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #bae6fd;
+  background: rgba(14, 116, 144, 0.34);
+  border: 1px solid rgba(103, 232, 249, 0.32);
+}
+
+.map-picker-controls {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.map-seed-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 31px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(186, 230, 253, 0.26);
+  background: rgba(6, 14, 24, 0.65);
+  color: #e0f2fe;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.map-seed-input::placeholder {
+  color: rgba(186, 230, 253, 0.42);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+.map-seed-input:focus {
+  border-color: rgba(103, 232, 249, 0.78);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.24);
+}
+
+.map-reroll-btn {
+  flex-shrink: 0;
+  height: 31px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 11.5px;
 }
 
 .overlay-card .gameover-cause {
@@ -266,11 +407,52 @@ const SCOPED_CSS = `
 }
 
 .overlay-card .gameover-stats {
-  margin: 0 0 18px;
+  margin: 0 0 16px;
+}
+
+.hud-top-actions {
+  order: -1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  z-index: 3;
 }
 
 .hud-right .mute-btn {
-  order: -1;
+  order: 0;
+  white-space: nowrap;
+}
+
+.new-map-btn {
+  pointer-events: auto;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 11px;
+  border-radius: 999px;
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  white-space: nowrap;
+  transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.new-map-btn:hover {
+  background: rgba(24, 42, 62, 0.78);
+  border-color: rgba(220, 240, 255, 0.42);
+  transform: translateY(-1px);
+}
+
+.new-map-btn:active {
+  transform: translateY(0);
+}
+
+.action-icon {
+  font-size: 13px;
+  line-height: 1;
 }
 
 .minimap-legend {
@@ -563,7 +745,7 @@ const SCOPED_CSS = `
   align-items: center;
   justify-content: center;
   gap: 6px;
-  margin: 0 auto 16px;
+  margin: 0 auto 8px;
   padding: 6px 14px;
   border-radius: 999px;
   font-size: 12.5px;
@@ -596,6 +778,44 @@ const SCOPED_CSS = `
   border-color: rgba(125, 211, 252, 0.44);
   color: #e0f2fe;
 }
+
+.gameover-map-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin: 0 auto 14px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  color: #bae6fd;
+  background: rgba(14, 116, 144, 0.22);
+  border: 1px solid rgba(103, 232, 249, 0.28);
+}
+
+.gameover-map-chip.hidden {
+  display: none;
+}
+
+.gameover-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.gameover-new-map-btn {
+  min-width: 148px;
+  padding: 10px 22px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
 `;
 
 function clamp01(v: number): number {
@@ -618,6 +838,33 @@ function formatPredatorName(kind: PredatorKind): string {
     case 'bear':
       return 'GRIZZLY BEAR';
   }
+}
+
+function formatArchetypeLabel(archetype: MapArchetype): string {
+  switch (archetype) {
+    case 'grand_wall':
+      return 'Grand Wall';
+    case 'twin_peaks':
+      return 'Twin Peaks';
+    case 'caldera_spires':
+      return 'Caldera Spires';
+    case 'ridge_cascade':
+      return 'Ridge Cascade';
+    default: {
+      const raw: string = archetype;
+      return raw
+        .split('_')
+        .filter(Boolean)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+        .join(' ');
+    }
+  }
+}
+
+function formatSeedTag(seed: string): string {
+  const cleaned = seed.trim();
+  if (!cleaned) return '';
+  return cleaned.startsWith('#') ? cleaned : `#${cleaned}`;
 }
 
 export class HudController {
@@ -655,7 +902,14 @@ export class HudController {
   private readonly telemetryEl: HTMLDivElement;
   private readonly altitudeEl: HTMLSpanElement;
   private readonly slopeEl: HTMLSpanElement;
+  private readonly telemetryMapEl: HTMLDivElement;
   private readonly cliffGripTextEl: HTMLSpanElement;
+
+  // Title map picker
+  private readonly mapPickerNameEl: HTMLSpanElement;
+  private readonly mapPickerArchetypeEl: HTMLSpanElement;
+  private readonly mapSeedInput: HTMLInputElement;
+  private readonly titleNewMapBtn: HTMLButtonElement;
 
   // Stats & controls
   private readonly statGrass: HTMLSpanElement;
@@ -665,6 +919,7 @@ export class HudController {
   private readonly statKids: HTMLSpanElement;
   private readonly statTime: HTMLSpanElement;
   private readonly muteBtn: HTMLButtonElement;
+  private readonly hudNewMapBtn: HTMLButtonElement;
 
   // Alpha Rivalry Duel Card
   private readonly alphaDuelEl: HTMLDivElement;
@@ -699,6 +954,7 @@ export class HudController {
   // Game Over
   private readonly gameOverCauseEl: HTMLParagraphElement;
   private readonly gameOverRivalryEl: HTMLDivElement;
+  private readonly gameOverMapChipEl: HTMLDivElement;
   private readonly goTimeEl: HTMLSpanElement;
   private readonly goGrassEl: HTMLSpanElement;
   private readonly goSaltEl: HTMLSpanElement;
@@ -709,10 +965,16 @@ export class HudController {
   // Buttons for cleanup
   private readonly playBtn: HTMLButtonElement;
   private readonly restartBtn: HTMLButtonElement;
+  private readonly gameOverNewMapBtn: HTMLButtonElement;
 
   private readonly onPlayClick: () => void;
   private readonly onRestartClick: () => void;
   private readonly onMuteClick: () => void;
+  private readonly onTitleNewMapClick: () => void;
+  private readonly onHudNewMapClick: () => void;
+  private readonly onGameOverNewMapClick: () => void;
+  private readonly onSeedKeyDown: (e: KeyboardEvent) => void;
+  private readonly onSeedKeyUp: (e: KeyboardEvent) => void;
 
   private animClock = 0;
   private lastPerfNow = performance.now();
@@ -820,6 +1082,7 @@ export class HudController {
         </span>
         <span class="telemetry-slope-pill">0°</span>
       </div>
+      <div class="telemetry-map hidden"></div>
       <div class="cliff-grip-banner">
         <span class="cliff-grip-dot"></span>
         <span class="cliff-grip-text">CLIFF GRIP · Wolves &amp; Bears Blocked (Watch for Lions!)</span>
@@ -828,6 +1091,7 @@ export class HudController {
     leftCol.appendChild(this.telemetryEl);
     this.altitudeEl = this.telemetryEl.querySelector('.telemetry-alt') as HTMLSpanElement;
     this.slopeEl = this.telemetryEl.querySelector('.telemetry-slope-pill') as HTMLSpanElement;
+    this.telemetryMapEl = this.telemetryEl.querySelector('.telemetry-map') as HTMLDivElement;
     this.cliffGripTextEl = this.telemetryEl.querySelector('.cliff-grip-text') as HTMLSpanElement;
 
     // Light-touch Sky Cardinal (top-center, fades in only when facing N/E/S/W)
@@ -846,14 +1110,20 @@ export class HudController {
     this.hudLayerEl.appendChild(this.warningEl);
     this.warningTextEl = this.warningEl.querySelector('.predator-warning-text') as HTMLSpanElement;
 
-    // Top-right container: Mute, Stats, Alpine Minimap
+    // Top-right container: Actions (New Map, Mute), Stats, Alpine Minimap
     const rightCol = document.createElement('div');
     rightCol.className = 'hud-right';
     rightCol.innerHTML = `
-      <button type="button" class="mute-btn glass-panel" aria-label="Toggle Sound">
-        <span class="muted-icon">🔊</span>
-        <span class="muted-text">Sound On</span>
-      </button>
+      <div class="hud-top-actions">
+        <button type="button" class="new-map-btn glass-panel" data-action="hud-new-map" aria-label="Generate New Map">
+          <span class="action-icon">🗺</span>
+          <span>New Map</span>
+        </button>
+        <button type="button" class="mute-btn glass-panel" aria-label="Toggle Sound">
+          <span class="muted-icon">🔊</span>
+          <span class="muted-text">Sound On</span>
+        </button>
+      </div>
       <div class="alpha-duel glass-panel hidden">
         <div class="alpha-duel-header">
           <span class="alpha-duel-side player">👑 YOU <span data-duel="player-score">0</span></span>
@@ -894,6 +1164,7 @@ export class HudController {
     this.hudLayerEl.appendChild(rightCol);
 
     this.muteBtn = rightCol.querySelector('.mute-btn') as HTMLButtonElement;
+    this.hudNewMapBtn = rightCol.querySelector('[data-action="hud-new-map"]') as HTMLButtonElement;
     this.alphaDuelEl = rightCol.querySelector('.alpha-duel') as HTMLDivElement;
     this.duelPlayerSide = this.alphaDuelEl.querySelector('.alpha-duel-side.player') as HTMLSpanElement;
     this.duelRivalSide = this.alphaDuelEl.querySelector('.alpha-duel-side.rival') as HTMLSpanElement;
@@ -984,10 +1255,33 @@ export class HudController {
         <div class="goals-summary">
           <strong>Survive the Peaks:</strong> Graze <strong>grass</strong> and lick <strong>salt</strong> for a <strong>Mineral Rush</strong>. Licking salt spikes your thirst — descend to <strong>valley water holes</strong> and risk the predators! Outclimb wolves &amp; bears past 52°; sheer <strong>77°+</strong> walls shake off cliff lions. Don't idle on cliffs — crows will mesmerize you!
         </div>
+        <div class="map-picker">
+          <div class="map-picker-header">
+            <span class="map-picker-name">⛰ Alpine Peak</span>
+            <span class="map-picker-archetype">Grand Wall</span>
+          </div>
+          <div class="map-picker-controls">
+            <input
+              type="text"
+              class="map-seed-input"
+              data-input="map-seed"
+              maxlength="20"
+              placeholder="SEED (E.G. PEAK-4821)"
+              aria-label="Map Seed"
+              spellcheck="false"
+              autocomplete="off"
+            />
+            <button type="button" class="secondary-btn map-reroll-btn" data-action="new-map">🎲 New Map</button>
+          </div>
+        </div>
         <button type="button" class="primary-btn" data-action="play">Play</button>
       </div>
     `;
     this.root.appendChild(this.titleOverlayEl);
+    this.mapPickerNameEl = this.titleOverlayEl.querySelector('.map-picker-name') as HTMLSpanElement;
+    this.mapPickerArchetypeEl = this.titleOverlayEl.querySelector('.map-picker-archetype') as HTMLSpanElement;
+    this.mapSeedInput = this.titleOverlayEl.querySelector('[data-input="map-seed"]') as HTMLInputElement;
+    this.titleNewMapBtn = this.titleOverlayEl.querySelector('[data-action="new-map"]') as HTMLButtonElement;
     this.playBtn = this.titleOverlayEl.querySelector('[data-action="play"]') as HTMLButtonElement;
 
     // 4. Game Over Overlay
@@ -999,6 +1293,7 @@ export class HudController {
         <h2 class="gameover-heading">Fallen on the Peak</h2>
         <p class="gameover-cause">Claimed by the mountain.</p>
         <div class="gameover-rivalry hidden"></div>
+        <div class="gameover-map-chip hidden"></div>
         <div class="gameover-stats">
           <div class="gameover-stat">
             <span class="gameover-stat-label">⏱ Survival Time</span>
@@ -1025,12 +1320,16 @@ export class HudController {
             <span class="gameover-stat-value" data-go="kids">0</span>
           </div>
         </div>
-        <button type="button" class="primary-btn" data-action="restart">Play Again</button>
+        <div class="gameover-actions">
+          <button type="button" class="primary-btn" data-action="restart">Play Same Map</button>
+          <button type="button" class="secondary-btn gameover-new-map-btn" data-action="gameover-new-map">🎲 New Map</button>
+        </div>
       </div>
     `;
     this.root.appendChild(this.gameOverOverlayEl);
     this.gameOverCauseEl = this.gameOverOverlayEl.querySelector('.gameover-cause') as HTMLParagraphElement;
     this.gameOverRivalryEl = this.gameOverOverlayEl.querySelector('.gameover-rivalry') as HTMLDivElement;
+    this.gameOverMapChipEl = this.gameOverOverlayEl.querySelector('.gameover-map-chip') as HTMLDivElement;
     this.goTimeEl = this.gameOverOverlayEl.querySelector('[data-go="time"]') as HTMLSpanElement;
     this.goGrassEl = this.gameOverOverlayEl.querySelector('[data-go="grass"]') as HTMLSpanElement;
     this.goSaltEl = this.gameOverOverlayEl.querySelector('[data-go="salt"]') as HTMLSpanElement;
@@ -1038,8 +1337,9 @@ export class HudController {
     this.goHeadbuttsEl = this.gameOverOverlayEl.querySelector('[data-go="headbutts"]') as HTMLSpanElement;
     this.goKidsEl = this.gameOverOverlayEl.querySelector('[data-go="kids"]') as HTMLSpanElement;
     this.restartBtn = this.gameOverOverlayEl.querySelector('[data-action="restart"]') as HTMLButtonElement;
+    this.gameOverNewMapBtn = this.gameOverOverlayEl.querySelector('[data-action="gameover-new-map"]') as HTMLButtonElement;
 
-    // Bind listeners (always blur button so Space doesn't re-trigger clicks)
+    // Bind listeners (always blur buttons so Space doesn't re-trigger clicks)
     this.onPlayClick = () => {
       this.playBtn.blur();
       this.callbacks.onStart();
@@ -1053,10 +1353,43 @@ export class HudController {
       const nowMuted = this.callbacks.onToggleMute();
       this.setMuted(nowMuted);
     };
+    this.onTitleNewMapClick = () => {
+      this.titleNewMapBtn.blur();
+      this.callbacks.onNewMap();
+    };
+    this.onHudNewMapClick = () => {
+      this.hudNewMapBtn.blur();
+      this.callbacks.onNewMap();
+    };
+    this.onGameOverNewMapClick = () => {
+      this.gameOverNewMapBtn.blur();
+      this.callbacks.onNewMap();
+    };
+    this.onSeedKeyDown = (e: KeyboardEvent) => {
+      // Stop game keyboard handlers (WASD/E/Space) from firing while typing a seed.
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const raw = this.mapSeedInput.value.trim();
+        this.mapSeedInput.blur();
+        this.callbacks.onNewMap(raw.length > 0 ? raw : undefined);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        this.mapSeedInput.blur();
+      }
+    };
+    this.onSeedKeyUp = (e: KeyboardEvent) => {
+      e.stopPropagation();
+    };
 
     this.playBtn.addEventListener('click', this.onPlayClick);
     this.restartBtn.addEventListener('click', this.onRestartClick);
     this.muteBtn.addEventListener('click', this.onMuteClick);
+    this.titleNewMapBtn.addEventListener('click', this.onTitleNewMapClick);
+    this.hudNewMapBtn.addEventListener('click', this.onHudNewMapClick);
+    this.gameOverNewMapBtn.addEventListener('click', this.onGameOverNewMapClick);
+    this.mapSeedInput.addEventListener('keydown', this.onSeedKeyDown);
+    this.mapSeedInput.addEventListener('keyup', this.onSeedKeyUp);
 
     this.showTitle();
   }
@@ -1127,6 +1460,26 @@ export class HudController {
     const text = this.muteBtn.querySelector('.muted-text');
     if (icon) icon.textContent = this.muted ? '🔇' : '🔊';
     if (text) text.textContent = this.muted ? 'Muted' : 'Sound On';
+  }
+
+  public setMapInfo(info: MapInfo): void {
+    const archetypeLabel = formatArchetypeLabel(info.archetype);
+    const seedTag = formatSeedTag(info.seed);
+    const summaryText = seedTag ? `⛰ ${info.mapName} · ${seedTag}` : `⛰ ${info.mapName}`;
+
+    // Title picker
+    this.mapPickerNameEl.textContent = `⛰ ${info.mapName}`;
+    this.mapPickerArchetypeEl.textContent = archetypeLabel;
+    this.mapSeedInput.value = info.seed;
+
+    // In-game telemetry line
+    this.telemetryMapEl.textContent = summaryText;
+    this.telemetryMapEl.title = `${info.mapName} (${archetypeLabel}) · ${seedTag}`;
+    this.telemetryMapEl.classList.remove('hidden');
+
+    // Game Over map chip
+    this.gameOverMapChipEl.textContent = summaryText;
+    this.gameOverMapChipEl.classList.remove('hidden');
   }
 
   public pushToast(message: string, tone: ToastTone = 'info'): void {
@@ -1695,6 +2048,11 @@ export class HudController {
     this.playBtn.removeEventListener('click', this.onPlayClick);
     this.restartBtn.removeEventListener('click', this.onRestartClick);
     this.muteBtn.removeEventListener('click', this.onMuteClick);
+    this.titleNewMapBtn.removeEventListener('click', this.onTitleNewMapClick);
+    this.hudNewMapBtn.removeEventListener('click', this.onHudNewMapClick);
+    this.gameOverNewMapBtn.removeEventListener('click', this.onGameOverNewMapClick);
+    this.mapSeedInput.removeEventListener('keydown', this.onSeedKeyDown);
+    this.mapSeedInput.removeEventListener('keyup', this.onSeedKeyUp);
 
     this.clearToasts();
     this.vitalWarnings.dispose();

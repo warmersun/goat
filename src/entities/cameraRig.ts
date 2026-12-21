@@ -14,9 +14,9 @@ const TARGET_HEIGHT_OFFSET = 1.35;
  */
 export class CameraRig {
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly terrain: TerrainQuery;
+  private terrain: TerrainQuery;
   private readonly domElement: HTMLElement;
-  private readonly obstacles?: ObstacleQuery;
+  private obstacles?: ObstacleQuery;
 
   private yaw = 0;
   private targetYaw = 0;
@@ -126,6 +126,11 @@ export class CameraRig {
 
   addShake(intensity: number): void {
     this.shakeIntensity = Math.min(1.6, Math.max(this.shakeIntensity, intensity));
+  }
+
+  setWorld(terrain: TerrainQuery, obstacles?: ObstacleQuery): void {
+    this.terrain = terrain;
+    this.obstacles = obstacles;
   }
 
   reset(targetPos: THREE.Vector3, initialYaw: number): void {
