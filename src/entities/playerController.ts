@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type {
+  CrowPlayerOverride,
   GoatPose,
   GoatRig,
   ParticleSystem,
@@ -69,6 +70,14 @@ export class PlayerController {
   private currentNormal = new THREE.Vector3(0, 1, 0);
   private smoothSlopeDeg = 0;
   private lastDamageSource = 'Predator';
+
+  // Crow mesmerization / cliff fall state
+  private crowFallTimer = 0;
+  private crowFallStartY = 0;
+  private crowTumbleRoll = 0;
+  private crowTumblePitch = 0;
+  private diedFromCrows = false;
+  private readonly tumbleEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
   // Visual orthonormal 4-foot terrain alignment scratch objects
   private readonly tempNormal = new THREE.Vector3();
@@ -200,6 +209,11 @@ export class PlayerController {
     this.rushSparkleTimer = 0;
     this.socialPhase = 0;
     this.lastDamageSource = 'Predator';
+    this.crowFallTimer = 0;
+    this.crowFallStartY = 0;
+    this.crowTumbleRoll = 0;
+    this.crowTumblePitch = 0;
+    this.diedFromCrows = false;
 
     this.terrain.getNormalAt(sx, sz, this.currentNormal);
     this.smoothSlopeDeg =
@@ -223,7 +237,14 @@ export class PlayerController {
   }
 
   startAction(kind: 'eat' | 'lick' | 'drink', duration: number): void {
-    if (this.state.actionState === 'dead') return;
+    if (
+      this.state.actionState === 'dead' ||
+      this.state.actionState === 'mesmerized' ||
+      this.state.actionState === 'crow_fall' ||
+      this.state.actionState === 'crow_eaten'
+    ) {
+      return;
+    }
     this.state.actionState = kind;
     this.state.actionTimer = Math.max(0.1, duration);
     this.state.velocity.x *= 0.25;
@@ -266,7 +287,13 @@ export class PlayerController {
   }
 
   applyDamage(amount: number, knockbackDir: THREE.Vector3, sourceLabel: string): boolean {
-    if (this.state.actionState === 'dead') return false;
+    if (
+      this.state.actionState === 'dead' ||
+      this.state.actionState === 'crow_fall' ||
+      this.state.actionState === 'crow_eaten'
+    ) {
+      return false;
+    }
     if (amount <= 0) return false;
     if (this.state.invulnTimer > 0) return false;
 
@@ -319,6 +346,11 @@ export class PlayerController {
     this.state.position.set(clampedX, y, clampedZ);
     this.state.velocity.set(0, 0, 0);
     this.state.grounded = true;
+    this.crowFallTimer = 0;
+    this.crowFallStartY = 0;
+    this.crowTumbleRoll = 0;
+    this.crowTumblePitch = 0;
+    this.diedFromCrows = false;
     if (yaw !== undefined) {
       this.state.yaw = yaw;
     }
@@ -326,6 +358,24 @@ export class PlayerController {
     this.smoothSlopeDeg =
       Math.acos(Math.min(1, Math.max(-1, this.currentNormal.y))) * (180 / Math.PI);
     this.syncRigTransform(0.016, true);
+  }
+
+  isIdling(): boolean {
+    if (!this.state.grounded) return false;
+    if (this.state.actionState !== 'idle') return false;
+    if (this.jumpBufferTimer > 0) return false;
+    if (
+      this.keys.has('KeyW') ||
+      this.keys.has('KeyA') ||
+      this.keys.has('KeyS') ||
+      this.keys.has('KeyD') ||
+      this.keys.has('ArrowUp') ||
+      this.keys.has('ArrowDown') ||
+      this.keys.has('Space')
+    ) {
+      return false;
+    }
+    return Math.hypot(this.state.velocity.x, this.state.velocity.z) < 0.35;
   }
 
   isOnSteepCliff(): boolean {
@@ -340,7 +390,13 @@ export class PlayerController {
     dt: number,
     cameraYaw: number,
     socialOverride: SocialInteractionResult | null,
-  ): { consumedInteract: boolean; justDied: boolean; causeOfDeath: string | null } {
+    crowOverride?: CrowPlayerOverride | null,
+  ): {
+    consumedInteract: boolean;
+    justDied: boolean;
+    causeOfDeath: string | null;
+    justCrashedFromCrowFall?: boolean;
+  } {
     const safeDt = Math.min(Math.max(dt, 0), 0.05);
     const wasDead = this.state.actionState === 'dead';
     let causeOfDeath: string | null = null;
@@ -349,7 +405,7 @@ export class PlayerController {
     if (wasDead) {
       this.hitFlashTimer = Math.max(0, this.hitFlashTimer - safeDt);
       this.rig.setHitFlash(this.hitFlashTimer > 0);
-      this.rig.updateAnimation('hurt', safeDt, 0);
+      this.rig.updateAnimation(this.diedFromCrows ? 'fallen' : 'hurt', safeDt, 0);
       this.syncRigTransform(safeDt);
       return { consumedInteract: false, justDied: false, causeOfDeath: null };
     }
@@ -386,6 +442,155 @@ export class PlayerController {
     const rawSlopeDeg =
       Math.acos(Math.min(1, Math.max(-1, this.currentNormal.y))) * (180 / Math.PI);
     this.smoothSlopeDeg += (rawSlopeDeg - this.smoothSlopeDeg) * (1 - Math.exp(-10 * safeDt));
+
+    // Handle active crow hazard overrides (feasting / falling / mesmerized)
+    if (crowOverride?.phase === 'feasting' || this.state.actionState === 'crow_eaten') {
+      this.interactQueued = false;
+      this.jumpBufferTimer = 0;
+      this.state.isRunning = false;
+      this.state.velocity.set(0, 0, 0);
+      const groundY = this.terrain.getHeightAt(this.state.position.x, this.state.position.z);
+      this.state.position.y = groundY;
+      this.state.grounded = true;
+      this.state.actionState = 'crow_eaten';
+      this.rig.setTongueOut(0);
+      this.rig.updateAnimation('fallen', safeDt, 1);
+      this.syncRigTransform(safeDt);
+
+      this.state.health = Math.max(0, this.state.health - 32 * safeDt);
+      this.lastDamageSource = 'Mesmerized by crows — fell from a cliff and eaten!';
+      this.diedFromCrows = true;
+
+      const justDied = this.checkStarvationDeath();
+      if (justDied) causeOfDeath = this.lastDamageSource;
+      return { consumedInteract: false, justDied, causeOfDeath };
+    } else if (crowOverride?.phase === 'falling') {
+      this.interactQueued = false;
+      this.jumpBufferTimer = 0;
+      this.state.isRunning = false;
+      this.rig.setTongueOut(0);
+
+      if (this.state.actionState !== 'crow_fall') {
+        let dirX = 0;
+        let dirZ = 0;
+        if (crowOverride.fallLaunchDir) {
+          dirX = crowOverride.fallLaunchDir.x;
+          dirZ = crowOverride.fallLaunchDir.z;
+        } else {
+          dirX = this.currentNormal.x;
+          dirZ = this.currentNormal.z;
+        }
+        const dirLen = Math.hypot(dirX, dirZ);
+        if (dirLen > 1e-4) {
+          dirX /= dirLen;
+          dirZ /= dirLen;
+        } else {
+          dirX = 0;
+          dirZ = 1;
+        }
+
+        this.state.velocity.x = dirX * 6.2;
+        this.state.velocity.z = dirZ * 6.2;
+        this.state.velocity.y = 3.0;
+        this.state.grounded = false;
+        this.state.actionState = 'crow_fall';
+        this.crowFallTimer = 0;
+        this.crowFallStartY = this.state.position.y;
+        this.crowTumbleRoll = 0;
+        this.crowTumblePitch = 0;
+        this.sound.play('bleat');
+      }
+
+      // Ballistic gravity with NO cliff-grip
+      this.crowFallTimer += safeDt;
+      this.state.velocity.y -= GRAVITY * safeDt;
+      let nextX = this.state.position.x + this.state.velocity.x * safeDt;
+      let nextZ = this.state.position.z + this.state.velocity.z * safeDt;
+      const maxR = this.terrain.worldRadius - 1.5;
+      const nextDist = Math.hypot(nextX, nextZ);
+      if (nextDist > maxR) {
+        const scale = maxR / nextDist;
+        nextX *= scale;
+        nextZ *= scale;
+      }
+      this.state.position.x = nextX;
+      this.state.position.z = nextZ;
+      this.state.position.y += this.state.velocity.y * safeDt;
+
+      const groundY = this.terrain.getHeightAt(this.state.position.x, this.state.position.z);
+      if (this.state.position.y <= groundY) {
+        this.terrain.getNormalAt(this.state.position.x, this.state.position.z, this.currentNormal);
+        const crashLanding =
+          (this.currentNormal.y > 0.78 &&
+            (this.crowFallStartY - this.state.position.y > 2.0 || this.crowFallTimer > 0.45)) ||
+          this.crowFallTimer >= 3.8;
+
+        if (crashLanding) {
+          this.state.position.y = groundY;
+          this.state.velocity.set(0, 0, 0);
+          this.state.grounded = true;
+          this.state.actionState = 'crow_eaten';
+          this.state.health = Math.max(25, Math.min(this.state.health, 90) - 35);
+          this.lastDamageSource = 'Mesmerized by crows — fell from a cliff and eaten!';
+          this.diedFromCrows = true;
+          this.sound.play('land');
+          this.sound.play('hurt');
+          this.particles.emitDust(
+            this.tempVec.set(this.state.position.x, this.state.position.y + 0.1, this.state.position.z),
+          );
+          this.particles.emitHit(
+            this.tempVec.set(this.state.position.x, this.state.position.y + 0.85, this.state.position.z),
+          );
+          this.rig.updateAnimation('fallen', safeDt, 0);
+          this.syncRigTransform(safeDt, true);
+          return {
+            consumedInteract: false,
+            justDied: false,
+            causeOfDeath: null,
+            justCrashedFromCrowFall: true,
+          };
+        }
+
+        // Bounce and tumble downhill along slope normal
+        this.state.velocity.x = this.currentNormal.x * 6.5;
+        this.state.velocity.z = this.currentNormal.z * 6.5;
+        this.state.velocity.y = 2.6;
+        this.state.position.y = groundY + 0.08;
+        this.particles.emitDust(
+          this.tempVec.set(this.state.position.x, groundY + 0.1, this.state.position.z),
+        );
+      }
+
+      this.crowTumbleRoll += 4.6 * safeDt;
+      this.crowTumblePitch += 5.4 * safeDt;
+      this.rig.updateAnimation('fall', safeDt, 1);
+      this.tumbleEuler.set(this.crowTumblePitch, this.state.yaw, this.crowTumbleRoll, 'YXZ');
+      this.rig.group.quaternion.setFromEuler(this.tumbleEuler);
+      this.rig.group.position.copy(this.state.position);
+      return { consumedInteract: false, justDied: false, causeOfDeath: null };
+    } else if (crowOverride?.phase === 'mesmerized') {
+      this.interactQueued = false;
+      this.jumpBufferTimer = 0;
+      this.state.isRunning = false;
+      const damp = Math.exp(-14 * safeDt);
+      this.state.velocity.x *= damp;
+      this.state.velocity.z *= damp;
+      const groundY = this.terrain.getHeightAt(this.state.position.x, this.state.position.z);
+      this.state.position.y = groundY;
+      this.state.velocity.y = 0;
+      this.state.grounded = true;
+      this.state.actionState = 'mesmerized';
+      this.rig.setTongueOut(0);
+
+      const lead = crowOverride.leadCrowPos;
+      const crowAzimuth =
+        Math.atan2(lead.x - this.state.position.x, lead.z - this.state.position.z) - this.state.yaw;
+      this.rig.updateAnimation('mesmerized', safeDt, crowOverride.mesmerizeProgress, crowAzimuth);
+      this.syncRigTransform(safeDt);
+      return { consumedInteract: false, justDied: false, causeOfDeath: null };
+    } else if (this.state.actionState === 'mesmerized') {
+      this.state.actionState = 'idle';
+    }
 
     // Handle active social override choreography (headbutt / kiss / hump)
     if (socialOverride && socialOverride.active && this.state.actionState !== 'hurt') {

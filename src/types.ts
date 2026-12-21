@@ -35,7 +35,10 @@ export type GoatPose =
   | 'headbutt_recoil'
   | 'kiss'
   | 'hump'
-  | 'hurt';
+  | 'hurt'
+  | 'mesmerized'
+  | 'fall'
+  | 'fallen';
 
 export interface GoatRig {
   group: THREE.Group;
@@ -93,6 +96,9 @@ export type PlayerActionState =
   | 'headbutt'
   | 'mate'
   | 'hurt'
+  | 'mesmerized'
+  | 'crow_fall'
+  | 'crow_eaten'
   | 'dead';
 
 export interface PlayerState {
@@ -143,7 +149,8 @@ export interface MinimapBlip {
     | 'goat_kid'
     | 'wolf'
     | 'lion'
-    | 'bear';
+    | 'bear'
+    | 'crow';
   alert?: boolean;
 }
 
@@ -161,6 +168,8 @@ export type AudioCue =
   | 'wolf_howl'
   | 'lion_snarl'
   | 'bear_roar'
+  | 'crow_caw'
+  | 'crow_dizzy'
   | 'hurt'
   | 'gameover'
   | 'mineral_rush';
@@ -181,7 +190,25 @@ export interface ParticleSystem {
   emitImpact(pos: THREE.Vector3): void;
   emitDust(pos: THREE.Vector3): void;
   emitHit(pos: THREE.Vector3): void;
+  emitFeathers(pos: THREE.Vector3): void;
   update(dt: number): void;
+}
+
+export type CrowPhase = 'ambient' | 'gathering' | 'mesmerized' | 'falling' | 'feasting';
+
+export interface CrowStatus {
+  phase: CrowPhase;
+  cliffIdleTimer: number;
+  mesmerizeProgress: number;
+  isOnCliffForCrows: boolean;
+  dizzyIntensity: number;
+}
+
+export interface CrowPlayerOverride {
+  phase: CrowPhase;
+  mesmerizeProgress: number;
+  leadCrowPos: THREE.Vector3;
+  fallLaunchDir: THREE.Vector3 | null;
 }
 
 export interface WaterHole {

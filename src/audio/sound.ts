@@ -6,6 +6,7 @@ const PREDATOR_SAMPLE_URLS: Partial<Record<AudioCue, string>> = {
   wolf_howl: './audio/wolf.wav',
   lion_snarl: './audio/lion.wav',
   bear_roar: './audio/bear.wav',
+  crow_caw: './audio/crow.wav',
 };
 
 export class SoundSystemImpl implements SoundSystem {
@@ -144,6 +145,19 @@ export class SoundSystemImpl implements SoundSystem {
         }
         break;
       }
+      case 'crow_caw': {
+        const sample = this.sampleBuffers.get(cue);
+        if (sample) {
+          this.playSample(ctx, out, now, sample, 0.42, 0.08);
+          disconnectDelayMs = Math.max(disconnectDelayMs, Math.ceil((sample.duration + 0.5) * 1000));
+        } else if (this.noiseBuffer && this.whiteNoiseBuffer) {
+          this.playCrowCaw(ctx, out, now, this.noiseBuffer, this.whiteNoiseBuffer);
+        }
+        break;
+      }
+      case 'crow_dizzy':
+        this.playCrowDizzy(ctx, out, now);
+        break;
       case 'hurt':
         this.playHurt(ctx, out, now);
         break;
@@ -246,7 +260,7 @@ export class SoundSystemImpl implements SoundSystem {
   }
 
   public async renderCueOffline(
-    cue: 'wolf_howl' | 'lion_snarl' | 'bear_roar',
+    cue: 'wolf_howl' | 'lion_snarl' | 'bear_roar' | 'crow_caw',
     durationSec = 0.85,
   ): Promise<{ sampleRate: number; samples: number[] }> {
     const sampleRate = 44100;
@@ -263,8 +277,10 @@ export class SoundSystemImpl implements SoundSystem {
       this.playWolfHowl(offline, master, 0.02, pinkBuf, whiteBuf);
     } else if (cue === 'lion_snarl') {
       this.playLionSnarl(offline, master, 0.02, pinkBuf, whiteBuf);
-    } else {
+    } else if (cue === 'bear_roar') {
       this.playBearRoar(offline, master, 0.02, pinkBuf, whiteBuf);
+    } else {
+      this.playCrowCaw(offline, master, 0.02, pinkBuf, whiteBuf);
     }
 
     const rendered = await offline.startRendering();
@@ -1241,6 +1257,230 @@ export class SoundSystemImpl implements SoundSystem {
         pinkBuf,
       );
     }
+  }
+
+  private playCrowCaw(
+    ctx: BaseAudioContext,
+    out: AudioNode,
+    now: number,
+    _pinkBuf: AudioBuffer,
+    whiteBuf: AudioBuffer,
+  ): void {
+    // Stylized-natural double crow caw: "CAW! CAW!" with woody nasal formants
+    const pitchScale = 0.94 + Math.random() * 0.12;
+    const caws = [
+      { offset: 0.0, dur: 0.27, fStart: 560, fPeak: 635, fHold: 600, fEnd: 480, f1: 1460, f2: 2150, f3: 3000 },
+      { offset: 0.4, dur: 0.29, fStart: 530, fPeak: 600, fHold: 568, fEnd: 452, f1: 1400, f2: 2060, f3: 2900 },
+    ];
+
+    for (const c of caws) {
+      const t = now + c.offset;
+      const fStart = c.fStart * pitchScale;
+      const fPeak = c.fPeak * pitchScale;
+      const fHold = c.fHold * pitchScale;
+      const fEnd = c.fEnd * pitchScale;
+
+      // Dual slightly detuned syrinx oscillators for dry corvid biphonation grit
+      const osc1 = ctx.createOscillator();
+      osc1.type = 'sawtooth';
+      osc1.frequency.setValueAtTime(fStart, t);
+      osc1.frequency.exponentialRampToValueAtTime(fPeak, t + 0.025);
+      osc1.frequency.exponentialRampToValueAtTime(fHold, t + c.dur * 0.62);
+      osc1.frequency.exponentialRampToValueAtTime(fEnd, t + c.dur);
+
+      const osc2 = ctx.createOscillator();
+      osc2.type = 'sawtooth';
+      osc2.frequency.setValueAtTime(fStart * 1.085, t);
+      osc2.frequency.exponentialRampToValueAtTime(fPeak * 1.085, t + 0.025);
+      osc2.frequency.exponentialRampToValueAtTime(fHold * 1.085, t + c.dur * 0.62);
+      osc2.frequency.exponentialRampToValueAtTime(fEnd * 1.085, t + c.dur);
+      const osc2Gain = ctx.createGain();
+      osc2Gain.gain.value = 0.42;
+
+      this.createPitchJitter(ctx, whiteBuf, osc1.frequency, t, c.dur, 110, 18 * pitchScale);
+      this.createPitchJitter(ctx, whiteBuf, osc2.frequency, t, c.dur, 110, 18 * pitchScale);
+
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = this.getVocalDriveCurve(2.8);
+      shaper.oversample = '2x';
+
+      // Coarse rapid woody rattle AM (~76 Hz) on dedicated upstream node
+      const amGain = ctx.createGain();
+      amGain.gain.value = 0.72;
+      const rattle = ctx.createOscillator();
+      rattle.type = 'sawtooth';
+      rattle.frequency.value = 74 + Math.random() * 14;
+      const rattleDepth = ctx.createGain();
+      rattleDepth.gain.value = 0.24;
+      rattle.connect(rattleDepth);
+      rattleDepth.connect(amGain.gain);
+
+      // 3 tight parallel nasal-woody crow formants
+      const f1 = ctx.createBiquadFilter();
+      f1.type = 'bandpass';
+      f1.frequency.setValueAtTime(c.f1 * 0.92 * pitchScale, t);
+      f1.frequency.exponentialRampToValueAtTime(c.f1 * 1.04 * pitchScale, t + 0.035);
+      f1.frequency.exponentialRampToValueAtTime(c.f1 * 0.84 * pitchScale, t + c.dur);
+      f1.Q.value = 3.1;
+      const f1Gain = ctx.createGain();
+      f1Gain.gain.value = 1.25;
+
+      const f2 = ctx.createBiquadFilter();
+      f2.type = 'bandpass';
+      f2.frequency.setValueAtTime(c.f2 * 0.92 * pitchScale, t);
+      f2.frequency.exponentialRampToValueAtTime(c.f2 * 1.04 * pitchScale, t + 0.04);
+      f2.frequency.exponentialRampToValueAtTime(c.f2 * 0.82 * pitchScale, t + c.dur);
+      f2.Q.value = 3.4;
+      const f2Gain = ctx.createGain();
+      f2Gain.gain.value = 0.92;
+
+      const f3 = ctx.createBiquadFilter();
+      f3.type = 'bandpass';
+      f3.frequency.setValueAtTime(c.f3 * 0.94 * pitchScale, t);
+      f3.frequency.exponentialRampToValueAtTime(c.f3 * 1.03 * pitchScale, t + 0.05);
+      f3.frequency.exponentialRampToValueAtTime(c.f3 * 0.86 * pitchScale, t + c.dur);
+      f3.Q.value = 2.7;
+      const f3Gain = ctx.createGain();
+      f3Gain.gain.value = 0.44;
+
+      // Highpass cuts low human-like chest warmth
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 760;
+      hp.Q.value = 0.7;
+
+      const envGain = ctx.createGain();
+      envGain.gain.setValueAtTime(0.0001, t);
+      envGain.gain.linearRampToValueAtTime(0.42, t + 0.015);
+      envGain.gain.setValueAtTime(0.37, t + c.dur * 0.68);
+      envGain.gain.exponentialRampToValueAtTime(0.0001, t + c.dur);
+
+      osc1.connect(shaper);
+      osc2.connect(osc2Gain);
+      osc2Gain.connect(shaper);
+      shaper.connect(amGain);
+
+      amGain.connect(f1);
+      amGain.connect(f2);
+      amGain.connect(f3);
+      f1.connect(f1Gain);
+      f2.connect(f2Gain);
+      f3.connect(f3Gain);
+      f1Gain.connect(hp);
+      f2Gain.connect(hp);
+      f3Gain.connect(hp);
+      hp.connect(envGain);
+      envGain.connect(out);
+
+      osc1.start(t);
+      osc2.start(t);
+      rattle.start(t);
+      osc1.stop(t + c.dur + 0.03);
+      osc2.stop(t + c.dur + 0.03);
+      rattle.stop(t + c.dur + 0.03);
+
+      // Tight nasal rasp texture fused to the formant band
+      this.createNoiseBurst(
+        ctx,
+        out,
+        t,
+        c.dur * 0.92,
+        'bandpass',
+        c.f1 * 1.04 * pitchScale,
+        c.f1 * 0.88 * pitchScale,
+        2.8,
+        0.09,
+        whiteBuf,
+      );
+
+      // Crisp short "k-" beak onset transient
+      this.createNoiseBurst(
+        ctx,
+        out,
+        t,
+        0.024,
+        'bandpass',
+        2100 * pitchScale,
+        1800 * pitchScale,
+        2.2,
+        0.11,
+        whiteBuf,
+      );
+    }
+  }
+
+  private playCrowDizzy(ctx: AudioContext, out: AudioNode, now: number): void {
+    // Subtle warm wobbling vertigo flutter (~0.65s, low gain 0.13, no harsh static or hum)
+    const dur = 0.65;
+
+    const lfo = ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(5.2, now);
+    lfo.frequency.linearRampToValueAtTime(6.8, now + dur);
+
+    // Warm main swooping sine tone
+    const mainOsc = ctx.createOscillator();
+    mainOsc.type = 'sine';
+    mainOsc.frequency.setValueAtTime(360, now);
+    mainOsc.frequency.exponentialRampToValueAtTime(260, now + 0.22);
+    mainOsc.frequency.exponentialRampToValueAtTime(308, now + 0.42);
+    mainOsc.frequency.exponentialRampToValueAtTime(235, now + dur);
+
+    const vibGain = ctx.createGain();
+    vibGain.gain.value = 18;
+    lfo.connect(vibGain);
+    vibGain.connect(mainOsc.frequency);
+
+    // Delicate fifth shimmer for swirling dizziness
+    const shimmerOsc = ctx.createOscillator();
+    shimmerOsc.type = 'sine';
+    shimmerOsc.frequency.setValueAtTime(540, now);
+    shimmerOsc.frequency.exponentialRampToValueAtTime(395, now + 0.24);
+    shimmerOsc.frequency.exponentialRampToValueAtTime(455, now + 0.44);
+    shimmerOsc.frequency.exponentialRampToValueAtTime(348, now + dur);
+
+    const shimmerVib = ctx.createGain();
+    shimmerVib.gain.value = 26;
+    lfo.connect(shimmerVib);
+    shimmerVib.connect(shimmerOsc.frequency);
+
+    const shimmerGain = ctx.createGain();
+    shimmerGain.gain.value = 0.28;
+
+    // Gentle lowpass keeps tone velvety and warm
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 920;
+    lp.Q.value = 0.7;
+
+    // Subtle flutter AM on dedicated upstream node
+    const flutterGain = ctx.createGain();
+    flutterGain.gain.value = 0.82;
+    const flutterDepth = ctx.createGain();
+    flutterDepth.gain.value = 0.18;
+    lfo.connect(flutterDepth);
+    flutterDepth.connect(flutterGain.gain);
+
+    // Soft swell peaking at 0.13 and fading cleanly out
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(0.13, now + 0.11);
+    env.gain.setValueAtTime(0.105, now + 0.34);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    mainOsc.connect(flutterGain);
+    shimmerOsc.connect(shimmerGain);
+    shimmerGain.connect(flutterGain);
+    flutterGain.connect(lp);
+    lp.connect(env);
+    env.connect(out);
+
+    mainOsc.start(now);
+    shimmerOsc.start(now);
+    lfo.start(now);
+    mainOsc.stop(now + dur + 0.03);
+    shimmerOsc.stop(now + dur + 0.03);
+    lfo.stop(now + dur + 0.03);
   }
 
   private playHurt(ctx: AudioContext, out: AudioNode, now: number): void {

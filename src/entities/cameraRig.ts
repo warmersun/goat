@@ -30,6 +30,9 @@ export class CameraRig {
 
   private shakeIntensity = 0;
   private shakeTime = 0;
+  private dizzyClock = 0;
+  private currentRoll = 0;
+  private pitchBias = 0;
 
   private readonly keys = new Set<string>();
   private readonly smoothFocus = new THREE.Vector3();
@@ -130,6 +133,9 @@ export class CameraRig {
     this.distance = 9.5;
     this.targetDistance = 9.5;
     this.shakeIntensity = 0;
+    this.dizzyClock = 0;
+    this.currentRoll = 0;
+    this.pitchBias = 0;
     this.dragging = false;
 
     this.smoothFocus.set(targetPos.x, targetPos.y + TARGET_HEIGHT_OFFSET, targetPos.z);
@@ -137,7 +143,13 @@ export class CameraRig {
     this.applyCameraPosition();
   }
 
-  update(dt: number, targetPos: THREE.Vector3, isClimbing = false): void {
+  update(
+    dt: number,
+    targetPos: THREE.Vector3,
+    isClimbing = false,
+    dizzyIntensity = 0,
+    lookUpCrows = false,
+  ): void {
     const safeDt = Math.min(Math.max(dt, 0), 0.05);
 
     // Keyboard camera orbit fallback
@@ -154,6 +166,24 @@ export class CameraRig {
     this.yaw += (this.targetYaw - this.yaw) * orbitBlend;
     this.pitch += (this.targetPitch - this.pitch) * orbitBlend;
     this.distance += (desiredDist - this.distance) * (1 - Math.exp(-7 * safeDt));
+
+    const clampedDizzy = Math.max(0, Math.min(1, dizzyIntensity));
+    const activeCrowCam = lookUpCrows || clampedDizzy > 0;
+    const targetPitchBias = activeCrowCam ? Math.min(0, 0.06 - this.pitch) : 0;
+    this.pitchBias += (targetPitchBias - this.pitchBias) * (1 - Math.exp(-3.5 * safeDt));
+    if (Math.abs(this.pitchBias) < 0.0005 && !activeCrowCam) {
+      this.pitchBias = 0;
+    }
+
+    if (clampedDizzy > 0.001) {
+      this.dizzyClock += safeDt;
+    }
+    const targetRoll =
+      clampedDizzy > 0.001 ? Math.sin(this.dizzyClock * 2.5) * 0.095 * clampedDizzy : 0;
+    this.currentRoll += (targetRoll - this.currentRoll) * (1 - Math.exp(-6.5 * safeDt));
+    if (Math.abs(this.currentRoll) < 0.0002 && clampedDizzy <= 0.001) {
+      this.currentRoll = 0;
+    }
 
     const focusY = targetPos.y + (isClimbing ? TARGET_HEIGHT_OFFSET + 0.35 : TARGET_HEIGHT_OFFSET);
     if (!this.initialized) {
@@ -182,8 +212,9 @@ export class CameraRig {
   }
 
   private applyCameraPosition(): void {
-    const horizDist = Math.cos(this.pitch) * this.distance;
-    const vertOffset = Math.sin(this.pitch) * this.distance;
+    const effectivePitch = Math.max(0.05, Math.min(MAX_PITCH, this.pitch + this.pitchBias));
+    const horizDist = Math.cos(effectivePitch) * this.distance;
+    const vertOffset = Math.sin(effectivePitch) * this.distance;
 
     // Camera sits behind the look heading: forward = (sin(yaw), 0, cos(yaw))
     const camX = this.smoothFocus.x - Math.sin(this.yaw) * horizDist;
@@ -214,6 +245,10 @@ export class CameraRig {
       this.smoothFocus.z,
     );
     this.camera.lookAt(this.lookTarget);
+
+    if (this.currentRoll !== 0) {
+      this.camera.rotation.z += this.currentRoll;
+    }
   }
 
   dispose(): void {

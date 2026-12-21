@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { ParticleSystem } from '../types';
 
-type ParticleKind = 'grass' | 'salt' | 'water' | 'heart' | 'spark' | 'dust';
+type ParticleKind = 'grass' | 'salt' | 'water' | 'heart' | 'spark' | 'dust' | 'feather';
 
 interface ActiveSprite {
   sprite: THREE.Sprite;
@@ -184,6 +184,52 @@ function buildDustTexture(): THREE.CanvasTexture {
   });
 }
 
+function buildFeatherTexture(): THREE.CanvasTexture {
+  return createCanvasTexture(48, (ctx, s) => {
+    ctx.clearRect(0, 0, s, s);
+    ctx.save();
+    ctx.translate(s * 0.5, s * 0.52);
+    ctx.rotate(-0.42);
+
+    // Sleek curved feather vane silhouette (neutral light gray/white for hex tinting)
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 0.43);
+    ctx.bezierCurveTo(s * 0.2, -s * 0.24, s * 0.22, s * 0.08, s * 0.05, s * 0.28);
+    ctx.lineTo(0, s * 0.34);
+    ctx.bezierCurveTo(-s * 0.14, s * 0.18, -s * 0.19, -s * 0.08, -s * 0.11, -s * 0.28);
+    ctx.quadraticCurveTo(-s * 0.05, -s * 0.39, 0, -s * 0.43);
+    ctx.closePath();
+
+    const grad = ctx.createLinearGradient(-s * 0.16, -s * 0.32, s * 0.18, s * 0.28);
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
+    grad.addColorStop(0.45, 'rgba(226, 232, 240, 0.96)');
+    grad.addColorStop(1, 'rgba(148, 163, 184, 0.9)');
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // Subtle dark notch/split along upper edge for organic vane feel
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.beginPath();
+    ctx.moveTo(s * 0.16, -s * 0.04);
+    ctx.lineTo(s * 0.06, -s * 0.08);
+    ctx.lineTo(s * 0.17, -s * 0.12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+
+    // Curved central rachis (quill shaft) extending below the vane
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.9)';
+    ctx.lineWidth = 1.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 0.4);
+    ctx.quadraticCurveTo(s * 0.04, 0, -s * 0.04, s * 0.44);
+    ctx.stroke();
+
+    ctx.restore();
+  });
+}
+
 export class ParticleSystemImpl implements ParticleSystem {
   private readonly scene: THREE.Scene;
   private readonly group = new THREE.Group();
@@ -207,6 +253,7 @@ export class ParticleSystemImpl implements ParticleSystem {
       heart: buildHeartTexture(),
       spark: buildSparkTexture(),
       dust: buildDustTexture(),
+      feather: buildFeatherTexture(),
     };
 
     this.ringGeometry = new THREE.RingGeometry(0.62, 1.0, 28);
@@ -529,6 +576,35 @@ export class ParticleSystemImpl implements ParticleSystem {
     }
   }
 
+  public emitFeathers(pos: THREE.Vector3): void {
+    const palette = [0x1e293b, 0x312e81, 0x0f172a];
+    const count = 6;
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.65;
+      const speed = 0.7 + Math.random() * 1.1;
+      this.spawnSprite({
+        kind: 'feather',
+        pos,
+        offset: [
+          (Math.random() - 0.5) * 0.8,
+          0.25 + Math.random() * 0.55,
+          (Math.random() - 0.5) * 0.8,
+        ],
+        vel: [Math.cos(angle) * speed, 0.75 + Math.random() * 0.9, Math.sin(angle) * speed],
+        color: palette[i % palette.length],
+        maxAge: 1.85 + Math.random() * 0.75,
+        startScale: 0.28 + Math.random() * 0.12,
+        endScale: 0.24 + Math.random() * 0.08,
+        gravity: 1.35,
+        drag: 2.3,
+        rotSpeed: (Math.random() - 0.5) * 4.2,
+        swayFreq: 3.4 + Math.random() * 1.8,
+        swayAmp: 1.25 + Math.random() * 0.65,
+        opacity: 0.96,
+      });
+    }
+  }
+
   public update(dt: number): void {
     const safeDt = Math.min(0.05, Math.max(0, dt));
     if (safeDt === 0) return;
@@ -552,6 +628,10 @@ export class ParticleSystemImpl implements ParticleSystem {
       p.sprite.position.addScaledVector(p.velocity, safeDt);
       if (p.swayAmp > 0) {
         p.sprite.position.x += Math.sin(p.age * p.swayFreq + p.swayPhase) * p.swayAmp * safeDt;
+        if (p.kind === 'feather') {
+          p.sprite.position.z +=
+            Math.cos(p.age * p.swayFreq * 0.78 + p.swayPhase) * p.swayAmp * 0.45 * safeDt;
+        }
       }
 
       let scale = p.startScale + (p.endScale - p.startScale) * (1 - (1 - t) * (1 - t));
@@ -567,7 +647,7 @@ export class ParticleSystemImpl implements ParticleSystem {
 
       p.material.rotation += p.rotSpeed * safeDt;
 
-      const fadeStart = p.kind === 'dust' ? 0.15 : 0.42;
+      const fadeStart = p.kind === 'dust' ? 0.15 : p.kind === 'feather' ? 0.62 : 0.42;
       if (t > fadeStart) {
         const alpha = 1 - (t - fadeStart) / (1 - fadeStart);
         p.material.opacity = Math.max(0, p.kind === 'dust' ? alpha * 0.62 : alpha);

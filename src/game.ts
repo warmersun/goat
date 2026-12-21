@@ -1,12 +1,15 @@
 import * as THREE from 'three';
 import { SoundSystemImpl } from './audio/sound';
 import { CameraRig } from './entities/cameraRig';
+import { type CrowPose } from './entities/crowModel';
+import { CrowSystem } from './entities/crows';
 import { createGoatMesh } from './entities/goatModel';
 import { NpcGoatSystem } from './entities/npcGoats';
 import { PlayerController } from './entities/playerController';
 import { PredatorSystem } from './entities/predators';
 import { ParticleSystemImpl } from './fx/particles';
 import type {
+  CrowPhase,
   DangerInfo,
   GoatVariant,
   InteractPrompt,
@@ -123,9 +126,16 @@ export interface GoatSimDebugApi {
     npcDist?: number;
   };
   renderAudioCue(
-    cue: 'wolf_howl' | 'lion_snarl' | 'bear_roar',
+    cue: 'wolf_howl' | 'lion_snarl' | 'bear_roar' | 'crow_caw',
   ): Promise<{ sampleRate: number; samples: number[] }>;
   getLoadedAudioSamples(): Promise<string[]>;
+  getCrowState(): {
+    phase: CrowPhase;
+    cliffIdleTimer: number;
+    mesmerizeProgress: number;
+    isOnCliffForCrows: boolean;
+    crows: Array<{ x: number; y: number; z: number; pose: CrowPose; perchedOnGoat: boolean }>;
+  };
 }
 
 declare global {
@@ -177,6 +187,7 @@ export class GoatSimulatorGame {
   private readonly player: PlayerController;
   private readonly cameraRig: CameraRig;
   private readonly predators: PredatorSystem;
+  private readonly crows: CrowSystem;
   private readonly npcGoats: NpcGoatSystem;
   private readonly hud: HudController;
 
@@ -238,6 +249,7 @@ export class GoatSimulatorGame {
     this.cameraRig = new CameraRig(this.camera, this.terrain, this.renderer.domElement);
 
     this.predators = new PredatorSystem(this.scene, this.terrain, this.sound, this.particles);
+    this.crows = new CrowSystem(this.scene, this.terrain, this.sound, this.particles);
     this.npcGoats = new NpcGoatSystem(
       this.scene,
       this.terrain,
@@ -296,6 +308,7 @@ export class GoatSimulatorGame {
       stageDecoyTest: (kind?: PredatorKind) => this.stageDecoyTest(kind),
       renderAudioCue: (cue) => this.sound.renderCueOffline(cue),
       getLoadedAudioSamples: () => this.sound.ensureSamplesLoaded(),
+      getCrowState: () => this.crows.getDebugInfo(),
     };
 
     // Start main animation loop
@@ -326,6 +339,7 @@ export class GoatSimulatorGame {
     this.sound.unlock();
     this.resources.reset();
     this.predators.reset();
+    this.crows.reset();
     this.npcGoats.reset();
     this.player.reset();
     this.player.teleportTo(
@@ -530,20 +544,41 @@ export class GoatSimulatorGame {
       // Gentle living world behind title card
       this.npcGoats.setPredatorThreats([]);
       this.npcGoats.update(dt, this.player.state.position, false);
+      this.crows.update(dt, {
+        playerPos: this.player.state.position,
+        playerYaw: this.player.state.yaw,
+        playerGrounded: this.player.state.grounded,
+        playerIsOnSteepCliff: false,
+        playerSlopeDeg: 0,
+        playerIsIdle: false,
+        playerActionState: 'idle',
+        mode: 'title',
+      });
       this.player.rig.updateAnimation('idle', dt, 0);
       this.updateTitleCamera(dt);
       this.sound.setAmbient(clamp(this.player.state.position.y / 55, 0, 1), 0);
     } else if (this.mode === 'playing') {
-      // Edge-triggered E key check (prioritize NPC goat, then resource)
+      const preCrowStatus = this.crows.getStatus();
+      const onCliffBefore = this.player.isOnSteepCliff();
+      const slopeDegBefore = this.player.getCurrentSlopeDeg();
+
+      // Edge-triggered E key check (prioritize NPC goat, then resource) — blocked while mesmerized/fallen
+      const crowBlocksInput =
+        preCrowStatus.phase === 'mesmerized' ||
+        preCrowStatus.phase === 'falling' ||
+        preCrowStatus.phase === 'feasting' ||
+        this.player.state.actionState === 'mesmerized' ||
+        this.player.state.actionState === 'crow_fall' ||
+        this.player.state.actionState === 'crow_eaten';
       const pressedE = this.player.consumeInteractPressed();
-      if (pressedE) {
+      if (pressedE && !crowBlocksInput) {
         this.sound.unlock();
         this.handleInteract();
       }
 
       const playerHurt = this.player.state.actionState === 'hurt';
       this.npcGoats.setPredatorThreats(this.predators.getThreatSnapshots());
-      const social = this.npcGoats.update(dt, this.player.state.position, playerHurt);
+      const social = this.npcGoats.update(dt, this.player.state.position, playerHurt || crowBlocksInput);
 
       if (social.headbuttWon) {
         this.player.state.headbuttsWon += 1;
@@ -565,18 +600,42 @@ export class GoatSimulatorGame {
         this.cameraRig.addShake(social.cameraShake);
       }
 
+      const crowStatus = this.crows.update(dt, {
+        playerPos: this.player.state.position,
+        playerYaw: this.player.state.yaw,
+        playerGrounded: this.player.state.grounded,
+        playerIsOnSteepCliff: onCliffBefore,
+        playerSlopeDeg: slopeDegBefore,
+        playerIsIdle: this.player.isIdling(),
+        playerActionState: this.player.state.actionState,
+        mode: 'playing',
+        onToast: (msg, tone) => this.hud.pushToast(msg, tone ?? 'info'),
+      });
+      if (crowStatus.phase === 'mesmerized') {
+        this.npcGoats.cancelInteraction();
+      }
+
+      const crowOverride = this.crows.getPlayerOverride();
       const updateResult = this.player.update(
         dt,
         this.cameraRig.getYaw(),
-        social.active ? social : null,
+        social.active && !crowOverride ? social : null,
+        crowOverride,
       );
 
+      if (updateResult.justCrashedFromCrowFall) {
+        this.cameraRig.addShake(0.75);
+      }
+
       // Backup consume check in case PlayerController surfaced a queued press
-      if (updateResult.consumedInteract && !pressedE) {
+      if (updateResult.consumedInteract && !pressedE && !crowOverride) {
         this.handleInteract();
       }
 
       const onCliff = this.player.isOnSteepCliff();
+      const playerBusyWithCrows =
+        this.player.state.actionState === 'crow_fall' ||
+        this.player.state.actionState === 'crow_eaten';
       const targets: PreyTarget[] = [
         {
           id: 'player',
@@ -588,6 +647,7 @@ export class GoatSimulatorGame {
       ];
       this.predators.update(dt, targets, {
         onAttackPlayer: (damage, knockbackDir, sourceLabel) => {
+          if (playerBusyWithCrows) return;
           const applied = this.player.applyDamage(damage, knockbackDir, sourceLabel);
           if (applied) {
             this.npcGoats.cancelInteraction();
@@ -622,9 +682,17 @@ export class GoatSimulatorGame {
         },
       });
 
-      this.cameraRig.update(dt, this.player.state.position, onCliff);
+      const lookUpCrows =
+        crowStatus.phase === 'gathering' || crowStatus.phase === 'mesmerized';
+      this.cameraRig.update(
+        dt,
+        this.player.state.position,
+        onCliff,
+        crowStatus.dizzyIntensity,
+        lookUpCrows,
+      );
 
-      const prompt = this.buildInteractPrompt();
+      const prompt = crowBlocksInput ? null : this.buildInteractPrompt();
       const danger = this.predators.getDangerInfo(this.player.state.position);
       const blips: MinimapBlip[] = [
         ...WATER_HOLES.map(
@@ -633,6 +701,7 @@ export class GoatSimulatorGame {
         ...this.resources.getMinimapBlips(),
         ...this.npcGoats.getMinimapBlips(),
         ...this.predators.getMinimapBlips(),
+        ...this.crows.getMinimapBlips(),
       ];
 
       const elevation = Math.max(0, this.player.state.position.y);
@@ -646,6 +715,7 @@ export class GoatSimulatorGame {
         elevation,
         this.terrain.worldRadius,
         this.cameraRig.getYaw(),
+        crowStatus,
       );
 
       this.sound.setAmbient(
@@ -653,7 +723,7 @@ export class GoatSimulatorGame {
         this.computeDangerRatio(danger),
       );
 
-      // Detect death either from player.update (starvation) or from predator applyDamage
+      // Detect death either from player.update (starvation/dehydration/crows) or from predator applyDamage
       if (updateResult.justDied || this.player.state.actionState === 'dead') {
         this.mode = 'gameover';
         this.sound.play('gameover');
@@ -664,8 +734,18 @@ export class GoatSimulatorGame {
         );
       }
     } else {
-      // gameover: keep gentle world animation & slow orbit over fallen goat
-      this.cameraRig.update(dt, this.player.state.position, false);
+      // gameover: keep gentle world animation, feasting crows & slow orbit over fallen goat
+      this.crows.update(dt, {
+        playerPos: this.player.state.position,
+        playerYaw: this.player.state.yaw,
+        playerGrounded: this.player.state.grounded,
+        playerIsOnSteepCliff: false,
+        playerSlopeDeg: this.player.getCurrentSlopeDeg(),
+        playerIsIdle: false,
+        playerActionState: 'dead',
+        mode: 'gameover',
+      });
+      this.cameraRig.update(dt, this.player.state.position, false, 0, false);
       this.sound.setAmbient(clamp(this.player.state.position.y / 55, 0, 1), 0);
     }
 

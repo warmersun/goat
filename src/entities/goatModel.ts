@@ -1106,6 +1106,51 @@ export function createGoatMesh(variant: GoatVariant): GoatRig {
   buildHorn(1);
   buildHorn(-1);
 
+  // Orbiting 3D gold dizzy stars ring above the head/horns (visible during 'mesmerized' pose)
+  const dizzyRingGroup = new THREE.Group();
+  dizzyRingGroup.position.set(0, torsoOffsetY + 0.82, torsoLen + 0.34);
+  dizzyRingGroup.rotation.x = 0.22;
+  dizzyRingGroup.visible = false;
+  bodyPivot.add(dizzyRingGroup);
+
+  const starShape = new THREE.Shape();
+  const starPoints = 5;
+  const outerR = 0.095;
+  const innerR = 0.042;
+  for (let i = 0; i < starPoints * 2; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const a = (i / (starPoints * 2)) * Math.PI * 2 - Math.PI * 0.5;
+    if (i === 0) starShape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+    else starShape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  starShape.closePath();
+  const starGeo = new THREE.ExtrudeGeometry(starShape, {
+    depth: 0.022,
+    bevelEnabled: true,
+    bevelThickness: 0.008,
+    bevelSize: 0.008,
+    bevelSegments: 2,
+  });
+  starGeo.center();
+
+  const dizzyStarMat = new THREE.MeshStandardMaterial({
+    color: 0xffd84a,
+    emissive: 0xffb300,
+    emissiveIntensity: 0.85,
+    roughness: 0.25,
+    metalness: 0.35,
+  });
+
+  const dizzyStars: THREE.Mesh[] = [];
+  const starOrbitRadius = 0.34;
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2;
+    const star = new THREE.Mesh(starGeo, dizzyStarMat);
+    star.position.set(Math.cos(a) * starOrbitRadius, 0, Math.sin(a) * starOrbitRadius);
+    dizzyRingGroup.add(star);
+    dizzyStars.push(star);
+  }
+
   // Animation state
   let animTime = Math.random() * 10;
   let gaitPhase = Math.random() * Math.PI * 2;
@@ -1176,9 +1221,10 @@ export function createGoatMesh(variant: GoatVariant): GoatRig {
 
     let flU = 0, flL = 0;
     let frU = 0, frL = 0;
-    let rlU = 0, rlL = 0;
-    let rrU = 0, rrL = 0;
+    let rlU = 0, rlL = 0, rlZ = 0;
+    let rrU = 0, rrL = 0, rrZ = 0;
 
+    let showDizzy = false;
     let targetTongue = manualTongue;
     let tongueWag = animTime * 12;
 
@@ -1450,9 +1496,108 @@ export function createGoatMesh(variant: GoatVariant): GoatRig {
         rrL = 0.38;
         break;
       }
+
+      case 'mesmerized': {
+        showDizzy = true;
+        const wobble = Math.sin(animTime * 4.4);
+        const wobbleSlow = Math.sin(animTime * 2.2);
+        rearY = HIP_Y - 0.02 + Math.sin(animTime * 3.1) * 0.014;
+        bodyRotZ = wobble * 0.28 * spd;
+        bodyRotX = -0.05 + wobbleSlow * 0.04 * spd;
+        neckRotX = -0.58;
+        neckRotY = Math.sin(p) * 0.45;
+        headRotX = -0.52;
+        headRotY = Math.sin(p) * 0.55;
+        headRotZ = Math.cos(p) * 0.24 * (0.4 + 0.6 * spd);
+        tailRotZ = Math.sin(animTime * 3.2) * 0.12;
+        earTwitchL = 0.12 + wobble * 0.1;
+        earTwitchR = -0.12 - wobble * 0.1;
+        // Slight unsteady leg wobble
+        const legShake = Math.sin(animTime * 6.8) * 0.07 * (0.3 + 0.7 * spd);
+        flU = legShake;
+        flL = 0.08 + Math.max(0, -legShake);
+        frU = -legShake;
+        frL = 0.08 + Math.max(0, legShake);
+        rlU = -legShake * 0.8;
+        rlL = 0.1;
+        rrU = legShake * 0.8;
+        rrL = 0.1;
+        break;
+      }
+
+      case 'fall': {
+        const flail = animTime * 18.0;
+        rearY = HIP_Y;
+        bodyRotX = 0.28;
+        bodyRotZ = Math.sin(animTime * 9.0) * 0.16;
+        neckRotX = -0.26;
+        headRotX = -0.18;
+        headRotY = Math.sin(animTime * 12.0) * 0.18;
+        tailRotX = 0.5;
+        tailRotZ = Math.sin(animTime * 16.0) * 0.4;
+        earTwitchL = -0.45;
+        earTwitchR = 0.45;
+        // Rapid panicked leg pedaling
+        flU = Math.sin(flail) * 0.92;
+        flL = 0.45 + Math.max(0, Math.cos(flail)) * 0.85;
+        frU = Math.sin(flail + Math.PI * 0.85) * 0.92;
+        frL = 0.45 + Math.max(0, Math.cos(flail + Math.PI * 0.85)) * 0.85;
+        rlU = Math.sin(flail + Math.PI * 0.5) * 0.88;
+        rlL = 0.4 + Math.max(0, Math.cos(flail + Math.PI * 0.5)) * 0.8;
+        rrU = Math.sin(flail + Math.PI * 1.4) * 0.88;
+        rrL = 0.4 + Math.max(0, Math.cos(flail + Math.PI * 1.4)) * 0.8;
+        break;
+      }
+
+      case 'fallen': {
+        const shudder = spd > 0 ? Math.sin(animTime * 22.0) * 0.035 * Math.min(1, spd) : 0;
+        rearY = 0.36;
+        bodyRotZ = 1.42 + shudder;
+        bodyRotX = 0.08 + shudder * 0.5;
+        neckRotX = 0.24;
+        neckRotY = -0.22;
+        headRotX = 0.14;
+        headRotY = -0.18;
+        headRotZ = -0.18 + shudder * 1.5;
+        tailRotX = -0.2;
+        tailRotZ = 0.15;
+        earTwitchL = -0.35;
+        earTwitchR = 0.2;
+        // Front legs (attached to bodyPivot, already rolled 1.42) splayed limp
+        flU = 0.42;
+        flL = 0.52;
+        frU = -0.26;
+        frL = 0.38;
+        // Rear legs (attached to rearAnchor) rolled onto same side so nothing clips below y = 0
+        rlU = 0.32;
+        rlL = 0.46;
+        rlZ = 1.42;
+        rrU = -0.22;
+        rrL = 0.32;
+        rrZ = 1.54;
+        break;
+      }
     }
 
-    const rate = pose === 'hurt' || pose === 'headbutt_recoil' ? 22 : pose === 'run' || pose === 'headbutt_charge' ? 18 : 13;
+    const rate =
+      pose === 'hurt' || pose === 'headbutt_recoil' || pose === 'fall'
+        ? 22
+        : pose === 'run' || pose === 'headbutt_charge'
+          ? 18
+          : pose === 'fallen'
+            ? 9
+            : 13;
+
+    dizzyRingGroup.visible = showDizzy;
+    if (showDizzy) {
+      const starScale = 0.35 + Math.min(1, spd) * 0.85;
+      dizzyRingGroup.scale.setScalar(starScale);
+      dizzyRingGroup.rotation.y += safeDt * (3.2 + Math.min(1, spd) * 4.8);
+      for (let i = 0; i < dizzyStars.length; i++) {
+        dizzyStars[i].rotation.y = animTime * 4.5 + i * 2.1;
+        dizzyStars[i].position.y = Math.sin(animTime * 6.0 + i * 2.094) * 0.045;
+      }
+    }
 
     rearAnchor.position.y = damp(rearAnchor.position.y, rearY, rate, safeDt);
     bodyPivot.rotation.x = damp(bodyPivot.rotation.x, bodyRotX, rate, safeDt);
@@ -1477,8 +1622,10 @@ export function createGoatMesh(variant: GoatVariant): GoatRig {
     frontRightLeg.upperPivot.rotation.x = damp(frontRightLeg.upperPivot.rotation.x, frU, rate, safeDt);
     frontRightLeg.lowerPivot.rotation.x = damp(frontRightLeg.lowerPivot.rotation.x, frL, rate, safeDt);
     rearLeftLeg.upperPivot.rotation.x = damp(rearLeftLeg.upperPivot.rotation.x, rlU, rate, safeDt);
+    rearLeftLeg.upperPivot.rotation.z = damp(rearLeftLeg.upperPivot.rotation.z, rlZ, rate, safeDt);
     rearLeftLeg.lowerPivot.rotation.x = damp(rearLeftLeg.lowerPivot.rotation.x, rlL, rate, safeDt);
     rearRightLeg.upperPivot.rotation.x = damp(rearRightLeg.upperPivot.rotation.x, rrU, rate, safeDt);
+    rearRightLeg.upperPivot.rotation.z = damp(rearRightLeg.upperPivot.rotation.z, rrZ, rate, safeDt);
     rearRightLeg.lowerPivot.rotation.x = damp(rearRightLeg.lowerPivot.rotation.x, rrL, rate, safeDt);
 
     currentTongue = damp(currentTongue, targetTongue, 16, safeDt);

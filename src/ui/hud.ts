@@ -1,4 +1,5 @@
 import type {
+  CrowStatus,
   DangerInfo,
   InteractPrompt,
   MinimapBlip,
@@ -306,6 +307,33 @@ const SCOPED_CSS = `
 .predator-warning.alert .predator-warning-dot {
   background: #fde047;
   box-shadow: 0 0 10px #facc15;
+}
+
+.predator-warning.crow-dizzy {
+  background: rgba(46, 16, 68, 0.88);
+  border-color: rgba(192, 132, 252, 0.72);
+  color: #f3e8ff;
+  box-shadow: 0 8px 28px rgba(88, 28, 135, 0.58), 0 0 18px rgba(168, 85, 247, 0.42);
+  animation: crow-warning-pulse 0.9s ease-in-out infinite alternate;
+}
+
+.predator-warning.crow-dizzy .predator-warning-dot {
+  background: #d8b4fe;
+  box-shadow: 0 0 10px #a855f7;
+}
+
+@keyframes crow-warning-pulse {
+  from { box-shadow: 0 0 14px rgba(126, 34, 206, 0.5); }
+  to { box-shadow: 0 0 28px rgba(192, 132, 252, 0.92); }
+}
+
+.danger-vignette.crow-dizzy {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(30, 12, 54, 0) 36%,
+    rgba(59, 7, 100, 0.48) 76%,
+    rgba(15, 7, 28, 0.86) 100%
+  );
 }
 
 .muted-icon {
@@ -679,7 +707,7 @@ export class HudController {
           <div class="controls-item"><span class="kbd">Scroll</span><span>Zoom in / out</span></div>
         </div>
         <div class="goals-summary">
-          <strong>Survive the Peaks:</strong> Graze <strong>grass</strong> and lick <strong>salt</strong> for a <strong>Mineral Rush</strong>. Licking salt spikes your thirst — descend to <strong>valley water holes</strong> and risk the predators! Outclimb wolves &amp; bears past 52°; sheer <strong>77°+</strong> walls shake off cliff lions.
+          <strong>Survive the Peaks:</strong> Graze <strong>grass</strong> and lick <strong>salt</strong> for a <strong>Mineral Rush</strong>. Licking salt spikes your thirst — descend to <strong>valley water holes</strong> and risk the predators! Outclimb wolves &amp; bears past 52°; sheer <strong>77°+</strong> walls shake off cliff lions. Don't idle on cliffs — crows will mesmerize you!
         </div>
         <button type="button" class="primary-btn" data-action="play">Play</button>
       </div>
@@ -770,7 +798,7 @@ export class HudController {
     this.gameOverOverlayEl.classList.add('hidden');
     this.hudLayerEl.classList.add('hidden');
     this.vignetteEl.style.opacity = '0';
-    this.vignetteEl.classList.remove('active');
+    this.vignetteEl.classList.remove('active', 'crow-dizzy');
   }
 
   public showPlaying(): void {
@@ -785,7 +813,7 @@ export class HudController {
     this.hudLayerEl.classList.add('hidden');
     this.gameOverOverlayEl.classList.remove('hidden');
     this.vignetteEl.style.opacity = '0.55';
-    this.vignetteEl.classList.remove('active');
+    this.vignetteEl.classList.remove('active', 'crow-dizzy');
 
     this.gameOverCauseEl.textContent = cause || 'The alpine wilderness proved too harsh.';
     this.goTimeEl.textContent = formatTime(player.survivalTime);
@@ -837,6 +865,7 @@ export class HudController {
     elevation: number,
     worldRadius: number,
     cameraYaw?: number,
+    crowStatus?: CrowStatus,
   ): void {
     const now = performance.now();
     const dt = Math.min(0.1, Math.max(0, (now - this.lastPerfNow) / 1000));
@@ -916,8 +945,8 @@ export class HudController {
       this.promptEl.className = 'interact-prompt hidden';
     }
 
-    // 5. Predator Warning & Danger Vignette
-    this.updateDanger(danger, healthRatio);
+    // 5. Predator Warning & Danger Vignette (plus Crow Hazard / Dizzy cues)
+    this.updateDanger(danger, healthRatio, crowStatus);
 
     // 6. Sky Compass & Rotating Heading-Up Minimap
     const activeYaw = cameraYaw ?? player.yaw;
@@ -961,12 +990,31 @@ export class HudController {
     }
   }
 
-  private updateDanger(danger: DangerInfo, healthRatio: number): void {
-    const showWarning =
+  private updateDanger(
+    danger: DangerInfo,
+    healthRatio: number,
+    crowStatus?: CrowStatus,
+  ): void {
+    const crowPhase = crowStatus?.phase ?? 'ambient';
+    const crowActive = crowPhase !== 'ambient';
+    const crowSevere =
+      crowPhase === 'mesmerized' || crowPhase === 'falling' || crowPhase === 'feasting';
+    const predatorUrgent =
+      danger.nearestKind !== null && (danger.state === 'attack' || danger.state === 'chase');
+
+    const showPredatorWarning =
       danger.nearestKind !== null &&
       (danger.state === 'alert' || danger.state === 'chase' || danger.state === 'attack');
 
-    if (showWarning && danger.nearestKind) {
+    if (crowSevere || (crowActive && !predatorUrgent)) {
+      let label = 'CROWS CIRCLING · KEEP MOVING!';
+      if (crowPhase === 'mesmerized') label = 'MESMERIZED BY CROWS · DIZZY!';
+      else if (crowPhase === 'falling') label = 'DIZZY FALL!';
+      else if (crowPhase === 'feasting') label = 'CROWS FEASTING!';
+
+      this.warningEl.className = 'predator-warning crow-dizzy';
+      this.warningTextEl.textContent = label;
+    } else if (showPredatorWarning && danger.nearestKind) {
       const name = formatPredatorName(danger.nearestKind);
       const dist = Math.max(0, Math.round(danger.nearestDist));
       let verb = 'NEARBY';
@@ -991,6 +1039,13 @@ export class HudController {
     if (healthRatio < 0.32) {
       const lowHealthVignette = clamp01((0.32 - healthRatio) / 0.32) * 0.55;
       vignetteOpacity = Math.max(vignetteOpacity, lowHealthVignette);
+    }
+
+    const dizzyOpacity = crowStatus ? clamp01(crowStatus.dizzyIntensity) : 0;
+    const useCrowVignette = dizzyOpacity > 0.02 && (crowSevere || !predatorUrgent);
+    this.vignetteEl.classList.toggle('crow-dizzy', useCrowVignette);
+    if (useCrowVignette) {
+      vignetteOpacity = Math.max(vignetteOpacity, dizzyOpacity);
     }
 
     this.vignetteEl.style.opacity = vignetteOpacity.toFixed(3);
@@ -1167,6 +1222,23 @@ export class HudController {
       ctx.fill();
       ctx.strokeStyle = '#fef2f2';
       ctx.lineWidth = 0.8;
+      ctx.stroke();
+    }
+
+    // Crows (sleek tiny bird chevrons)
+    for (const blip of blips) {
+      if (blip.kind !== 'crow') continue;
+      const [bx, by] = mapPoint(blip.x, blip.z);
+      ctx.strokeStyle = blip.alert ? '#c084fc' : '#cbd5e1';
+      ctx.lineWidth = blip.alert ? 1.5 : 1.15;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(bx - 3.6, by - 1.1);
+      ctx.lineTo(bx - 1.2, by + 0.7);
+      ctx.lineTo(bx, by - 0.7);
+      ctx.lineTo(bx + 1.2, by + 0.7);
+      ctx.lineTo(bx + 3.6, by - 1.1);
       ctx.stroke();
     }
 
