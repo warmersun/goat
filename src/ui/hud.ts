@@ -1,0 +1,1127 @@
+import type {
+  DangerInfo,
+  InteractPrompt,
+  MinimapBlip,
+  PlayerState,
+  PredatorKind,
+} from '../types';
+
+export interface HudCallbacks {
+  onStart: () => void;
+  onRestart: () => void;
+  onToggleMute: () => boolean;
+}
+
+export type ToastTone = 'info' | 'good' | 'love' | 'danger';
+
+const MINIMAP_SIZE = 140;
+const TOAST_MAX = 4;
+const TOAST_LIFETIME_MS = 3200;
+const STYLE_TAG_ID = 'alpine-goat-hud-scoped-style';
+
+const SCOPED_CSS = `
+/* Scoped additions for Alpine Goat HUD telemetry, crest, and toast tones */
+.hud-left {
+  position: fixed;
+  top: 18px;
+  left: 18px;
+  width: 248px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.hud-left .hud-vitals,
+.hud-left .hud-telemetry {
+  position: relative;
+  top: auto;
+  left: auto;
+  width: 100%;
+}
+
+.hud-telemetry {
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+
+.hud-telemetry.on-cliff {
+  background: rgba(6, 46, 38, 0.72);
+  border-color: rgba(110, 231, 183, 0.72);
+  box-shadow: 0 10px 30px rgba(16, 185, 129, 0.28), 0 0 18px rgba(253, 224, 71, 0.22);
+}
+
+.telemetry-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  color: #e2f1ff;
+}
+
+.telemetry-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.telemetry-slope-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.1);
+  color: #e0f2fe;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.hud-telemetry.on-cliff .telemetry-slope-pill {
+  background: linear-gradient(90deg, #34d399, #fde047);
+  color: #052e16;
+  border-color: rgba(254, 249, 195, 0.85);
+}
+
+.cliff-grip-banner {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #a7f3d0;
+  text-shadow: 0 0 10px rgba(52, 211, 153, 0.55);
+}
+
+.hud-telemetry.on-cliff .cliff-grip-banner {
+  display: flex;
+}
+
+.cliff-grip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #fde047;
+  box-shadow: 0 0 8px #fde047;
+  flex-shrink: 0;
+  animation: cliff-dot-pulse 0.8s ease-in-out infinite alternate;
+}
+
+@keyframes cliff-dot-pulse {
+  from { opacity: 0.65; transform: scale(0.9); }
+  to { opacity: 1; transform: scale(1.2); }
+}
+
+.vital-row.low .vital-track {
+  border-color: rgba(248, 113, 113, 0.85);
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.5);
+}
+
+.vital-row.low .vital-label {
+  color: #fca5a5;
+}
+
+.toast-item.tone-good {
+  background: rgba(6, 56, 38, 0.86);
+  border-color: rgba(110, 231, 183, 0.52);
+  color: #ecfdf5;
+}
+
+.toast-item.tone-love {
+  background: rgba(88, 22, 54, 0.86);
+  border-color: rgba(249, 168, 212, 0.58);
+  color: #fdf2f8;
+}
+
+.toast-item.tone-danger {
+  background: rgba(115, 22, 22, 0.88);
+  border-color: rgba(252, 165, 165, 0.62);
+  color: #fef2f2;
+}
+
+.toast-item.tone-info {
+  background: rgba(12, 28, 46, 0.85);
+  border-color: rgba(125, 211, 252, 0.4);
+  color: #f0f9ff;
+}
+
+.title-crest {
+  display: flex;
+  justify-content: center;
+  margin: 0 auto 6px;
+}
+
+.title-crest svg {
+  width: 72px;
+  height: 46px;
+  filter: drop-shadow(0 4px 14px rgba(103, 232, 249, 0.35));
+}
+
+.feature-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+
+.feature-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #e0f2fe;
+  background: rgba(14, 116, 144, 0.28);
+  border: 1px solid rgba(103, 232, 249, 0.3);
+}
+
+.overlay-screen {
+  background: linear-gradient(
+    180deg,
+    rgba(8, 18, 30, 0.14) 0%,
+    rgba(6, 14, 24, 0.38) 100%
+  );
+  padding: 16px;
+}
+
+.overlay-card {
+  width: min(560px, 94vw);
+  padding: 20px 26px 22px;
+  background: rgba(10, 18, 30, 0.72);
+  max-height: 94vh;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(186, 230, 253, 0.32) transparent;
+}
+
+.overlay-card .title-eyebrow {
+  margin-bottom: 4px;
+  font-size: 10px;
+}
+
+.overlay-card .title-heading {
+  margin: 0 0 6px;
+  font-size: clamp(24px, 3.3vw, 32px);
+}
+
+.overlay-card .title-subtitle {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.controls-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  text-align: left;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.045);
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.controls-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: rgba(226, 240, 255, 0.88);
+  line-height: 1.25;
+}
+
+.controls-item .kbd {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  font-size: 10px;
+}
+
+.overlay-card .goals-summary {
+  margin: 0 0 16px;
+  padding: 9px 12px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.overlay-card .primary-btn {
+  min-width: 176px;
+  padding: 11px 28px;
+  font-size: 14px;
+}
+
+.overlay-card .gameover-cause {
+  margin: 0 0 16px;
+}
+
+.overlay-card .gameover-stats {
+  margin: 0 0 18px;
+}
+
+.hud-right .mute-btn {
+  order: -1;
+}
+
+.minimap-legend {
+  position: absolute;
+  bottom: -20px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: 9px;
+  font-weight: 700;
+  color: rgba(226, 240, 255, 0.78);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+}
+
+.legend-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-right: 2px;
+  vertical-align: middle;
+}
+
+.predator-warning-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #fca5a5;
+  box-shadow: 0 0 10px #f87171;
+  flex-shrink: 0;
+}
+
+.predator-warning.alert .predator-warning-dot {
+  background: #fde047;
+  box-shadow: 0 0 10px #facc15;
+}
+
+.muted-icon {
+  font-size: 13px;
+  line-height: 1;
+}
+`;
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function formatTime(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+function formatPredatorName(kind: PredatorKind): string {
+  switch (kind) {
+    case 'wolf':
+      return 'WOLF';
+    case 'lion':
+      return 'MOUNTAIN LION';
+    case 'bear':
+      return 'GRIZZLY BEAR';
+  }
+}
+
+export class HudController {
+  private readonly root: HTMLElement;
+  private readonly callbacks: HudCallbacks;
+  private styleEl: HTMLStyleElement;
+  private muted = false;
+
+  // Root layers
+  private readonly vignetteEl: HTMLDivElement;
+  private readonly hudLayerEl: HTMLDivElement;
+  private readonly titleOverlayEl: HTMLDivElement;
+  private readonly gameOverOverlayEl: HTMLDivElement;
+
+  // Vitals
+  private readonly healthRow: HTMLDivElement;
+  private readonly healthFill: HTMLDivElement;
+  private readonly healthVal: HTMLSpanElement;
+  private readonly hungerRow: HTMLDivElement;
+  private readonly hungerFill: HTMLDivElement;
+  private readonly hungerVal: HTMLSpanElement;
+  private readonly waterRow: HTMLDivElement;
+  private readonly waterFill: HTMLDivElement;
+  private readonly waterVal: HTMLSpanElement;
+  private readonly saltyThirstBadge: HTMLDivElement;
+  private readonly saltRow: HTMLDivElement;
+  private readonly saltFill: HTMLDivElement;
+  private readonly saltVal: HTMLSpanElement;
+  private readonly mineralRushBadge: HTMLDivElement;
+  private readonly staminaFill: HTMLDivElement;
+  private readonly staminaVal: HTMLSpanElement;
+
+  // Telemetry / Cliff-Grip
+  private readonly telemetryEl: HTMLDivElement;
+  private readonly altitudeEl: HTMLSpanElement;
+  private readonly slopeEl: HTMLSpanElement;
+  private readonly cliffGripTextEl: HTMLSpanElement;
+
+  // Stats & controls
+  private readonly statGrass: HTMLSpanElement;
+  private readonly statSalt: HTMLSpanElement;
+  private readonly statWater: HTMLSpanElement;
+  private readonly statHeadbutts: HTMLSpanElement;
+  private readonly statKids: HTMLSpanElement;
+  private readonly statTime: HTMLSpanElement;
+  private readonly muteBtn: HTMLButtonElement;
+
+  // Minimap
+  private readonly minimapCanvas: HTMLCanvasElement;
+  private readonly minimapCtx: CanvasRenderingContext2D | null;
+  private minimapDpr = 1;
+
+  // Warnings, prompt, toasts
+  private readonly warningEl: HTMLDivElement;
+  private readonly warningTextEl: HTMLSpanElement;
+  private readonly promptEl: HTMLDivElement;
+  private readonly promptKeyEl: HTMLSpanElement;
+  private readonly promptLabelEl: HTMLSpanElement;
+  private readonly toastStackEl: HTMLDivElement;
+  private readonly toastTimers = new Set<number>();
+
+  // Game Over
+  private readonly gameOverCauseEl: HTMLParagraphElement;
+  private readonly goTimeEl: HTMLSpanElement;
+  private readonly goGrassEl: HTMLSpanElement;
+  private readonly goSaltEl: HTMLSpanElement;
+  private readonly goWaterEl: HTMLSpanElement;
+  private readonly goHeadbuttsEl: HTMLSpanElement;
+  private readonly goKidsEl: HTMLSpanElement;
+
+  // Buttons for cleanup
+  private readonly playBtn: HTMLButtonElement;
+  private readonly restartBtn: HTMLButtonElement;
+
+  private readonly onPlayClick: () => void;
+  private readonly onRestartClick: () => void;
+  private readonly onMuteClick: () => void;
+
+  private animClock = 0;
+  private lastPerfNow = performance.now();
+
+  constructor(root: HTMLElement, callbacks: HudCallbacks) {
+    this.root = root;
+    this.callbacks = callbacks;
+
+    this.styleEl = document.createElement('style');
+    this.styleEl.id = STYLE_TAG_ID;
+    this.styleEl.textContent = SCOPED_CSS;
+    document.head.appendChild(this.styleEl);
+
+    this.root.innerHTML = '';
+
+    // 1. Danger vignette
+    this.vignetteEl = document.createElement('div');
+    this.vignetteEl.className = 'danger-vignette';
+    this.root.appendChild(this.vignetteEl);
+
+    // 2. Active HUD Layer
+    this.hudLayerEl = document.createElement('div');
+    this.hudLayerEl.className = 'hud-layer hidden';
+    this.root.appendChild(this.hudLayerEl);
+
+    // Top-left column: Vitals + Slope / Elevation & Cliff-Grip telemetry
+    const leftCol = document.createElement('div');
+    leftCol.className = 'hud-left';
+    this.hudLayerEl.appendChild(leftCol);
+
+    const vitalsPanel = document.createElement('div');
+    vitalsPanel.className = 'hud-vitals glass-panel';
+    vitalsPanel.innerHTML = `
+      <div class="vital-row" data-vital="health">
+        <div class="vital-header">
+          <span class="vital-label">❤ Health</span>
+          <span class="vital-value">100</span>
+        </div>
+        <div class="vital-track"><div class="vital-fill health"></div></div>
+      </div>
+      <div class="vital-row" data-vital="hunger">
+        <div class="vital-header">
+          <span class="vital-label">🌿 Grass</span>
+          <span class="vital-value">100</span>
+        </div>
+        <div class="vital-track"><div class="vital-fill hunger"></div></div>
+      </div>
+      <div class="vital-row" data-vital="water">
+        <div class="vital-header">
+          <span class="vital-label">💧 Water</span>
+          <span class="vital-value">100</span>
+        </div>
+        <div class="vital-track"><div class="vital-fill water"></div></div>
+        <div class="salty-thirst-badge hidden">🧂 Salty Thirst · ×1.0</div>
+      </div>
+      <div class="vital-row" data-vital="salt">
+        <div class="vital-header">
+          <span class="vital-label">💎 Salt Craving</span>
+          <span class="vital-value">100</span>
+        </div>
+        <div class="vital-track salt-track"><div class="vital-fill salt"></div></div>
+        <div class="mineral-rush-badge hidden">✦ Mineral Rush · 0.0s</div>
+      </div>
+      <div class="vital-row" data-vital="stamina">
+        <div class="vital-header">
+          <span class="vital-label">⚡ Stamina</span>
+          <span class="vital-value">100</span>
+        </div>
+        <div class="vital-track"><div class="vital-fill stamina"></div></div>
+      </div>
+    `;
+    leftCol.appendChild(vitalsPanel);
+
+    this.healthRow = vitalsPanel.querySelector('[data-vital="health"]') as HTMLDivElement;
+    this.healthFill = this.healthRow.querySelector('.vital-fill') as HTMLDivElement;
+    this.healthVal = this.healthRow.querySelector('.vital-value') as HTMLSpanElement;
+
+    this.hungerRow = vitalsPanel.querySelector('[data-vital="hunger"]') as HTMLDivElement;
+    this.hungerFill = this.hungerRow.querySelector('.vital-fill') as HTMLDivElement;
+    this.hungerVal = this.hungerRow.querySelector('.vital-value') as HTMLSpanElement;
+
+    this.waterRow = vitalsPanel.querySelector('[data-vital="water"]') as HTMLDivElement;
+    this.waterFill = this.waterRow.querySelector('.vital-fill') as HTMLDivElement;
+    this.waterVal = this.waterRow.querySelector('.vital-value') as HTMLSpanElement;
+    this.saltyThirstBadge = this.waterRow.querySelector('.salty-thirst-badge') as HTMLDivElement;
+
+    this.saltRow = vitalsPanel.querySelector('[data-vital="salt"]') as HTMLDivElement;
+    this.saltFill = this.saltRow.querySelector('.vital-fill') as HTMLDivElement;
+    this.saltVal = this.saltRow.querySelector('.vital-value') as HTMLSpanElement;
+    this.mineralRushBadge = this.saltRow.querySelector('.mineral-rush-badge') as HTMLDivElement;
+
+    const staminaRow = vitalsPanel.querySelector('[data-vital="stamina"]') as HTMLDivElement;
+    this.staminaFill = staminaRow.querySelector('.vital-fill') as HTMLDivElement;
+    this.staminaVal = staminaRow.querySelector('.vital-value') as HTMLSpanElement;
+
+    // Slope / Elevation & Cliff-Grip telemetry badge
+    this.telemetryEl = document.createElement('div');
+    this.telemetryEl.className = 'hud-telemetry glass-panel';
+    this.telemetryEl.innerHTML = `
+      <div class="telemetry-row">
+        <span class="telemetry-metrics">
+          <span class="telemetry-alt">⛰ 0m</span>
+        </span>
+        <span class="telemetry-slope-pill">0°</span>
+      </div>
+      <div class="cliff-grip-banner">
+        <span class="cliff-grip-dot"></span>
+        <span class="cliff-grip-text">CLIFF GRIP · Wolves &amp; Bears Blocked (Watch for Lions!)</span>
+      </div>
+    `;
+    leftCol.appendChild(this.telemetryEl);
+    this.altitudeEl = this.telemetryEl.querySelector('.telemetry-alt') as HTMLSpanElement;
+    this.slopeEl = this.telemetryEl.querySelector('.telemetry-slope-pill') as HTMLSpanElement;
+    this.cliffGripTextEl = this.telemetryEl.querySelector('.cliff-grip-text') as HTMLSpanElement;
+
+    // Predator warning banner
+    this.warningEl = document.createElement('div');
+    this.warningEl.className = 'predator-warning hidden';
+    this.warningEl.innerHTML = `
+      <span class="predator-warning-dot"></span>
+      <span class="predator-warning-text">PREDATOR NEARBY</span>
+    `;
+    this.hudLayerEl.appendChild(this.warningEl);
+    this.warningTextEl = this.warningEl.querySelector('.predator-warning-text') as HTMLSpanElement;
+
+    // Top-right container: Mute, Stats, Alpine Minimap
+    const rightCol = document.createElement('div');
+    rightCol.className = 'hud-right';
+    rightCol.innerHTML = `
+      <button type="button" class="mute-btn glass-panel" aria-label="Toggle Sound">
+        <span class="muted-icon">🔊</span>
+        <span class="muted-text">Sound On</span>
+      </button>
+      <div class="hud-stats glass-panel">
+        <span class="stat-label">🌿 Grass Eaten</span><span class="stat-val" data-stat="grass">0</span>
+        <span class="stat-label">💎 Salt Licked</span><span class="stat-val" data-stat="salt">0</span>
+        <span class="stat-label">💧 Water Drunk</span><span class="stat-val" data-stat="water">0</span>
+        <span class="stat-label">💥 Head-Butts</span><span class="stat-val" data-stat="headbutts">0</span>
+        <span class="stat-label">🐐 Kids Born</span><span class="stat-val" data-stat="kids">0</span>
+        <span class="stat-label">⏱ Time</span><span class="stat-val" data-stat="time">0:00</span>
+      </div>
+      <div class="minimap-wrap glass-panel">
+        <canvas class="minimap-canvas"></canvas>
+        <span class="minimap-compass">N</span>
+        <div class="minimap-legend">
+          <span><i class="legend-dot" style="background:#4ade80"></i>Grass</span>
+          <span><i class="legend-dot" style="background:#67e8f9"></i>Salt</span>
+          <span><i class="legend-dot" style="background:#38bdf8"></i>Water</span>
+          <span><i class="legend-dot" style="background:#f87171"></i>Pred</span>
+        </div>
+      </div>
+    `;
+    this.hudLayerEl.appendChild(rightCol);
+
+    this.muteBtn = rightCol.querySelector('.mute-btn') as HTMLButtonElement;
+    this.statGrass = rightCol.querySelector('[data-stat="grass"]') as HTMLSpanElement;
+    this.statSalt = rightCol.querySelector('[data-stat="salt"]') as HTMLSpanElement;
+    this.statWater = rightCol.querySelector('[data-stat="water"]') as HTMLSpanElement;
+    this.statHeadbutts = rightCol.querySelector('[data-stat="headbutts"]') as HTMLSpanElement;
+    this.statKids = rightCol.querySelector('[data-stat="kids"]') as HTMLSpanElement;
+    this.statTime = rightCol.querySelector('[data-stat="time"]') as HTMLSpanElement;
+
+    this.minimapCanvas = rightCol.querySelector('.minimap-canvas') as HTMLCanvasElement;
+    this.minimapDpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.minimapCanvas.width = MINIMAP_SIZE * this.minimapDpr;
+    this.minimapCanvas.height = MINIMAP_SIZE * this.minimapDpr;
+    this.minimapCanvas.style.width = `${MINIMAP_SIZE}px`;
+    this.minimapCanvas.style.height = `${MINIMAP_SIZE}px`;
+    this.minimapCtx = this.minimapCanvas.getContext('2d');
+
+    // Bottom-center toast stack & interact prompt
+    this.toastStackEl = document.createElement('div');
+    this.toastStackEl.className = 'toast-stack';
+    this.hudLayerEl.appendChild(this.toastStackEl);
+
+    this.promptEl = document.createElement('div');
+    this.promptEl.className = 'interact-prompt hidden';
+    this.promptEl.innerHTML = `
+      <span class="interact-key">E</span>
+      <span class="interact-label">Interact</span>
+    `;
+    this.hudLayerEl.appendChild(this.promptEl);
+    this.promptKeyEl = this.promptEl.querySelector('.interact-key') as HTMLSpanElement;
+    this.promptLabelEl = this.promptEl.querySelector('.interact-label') as HTMLSpanElement;
+
+    // 3. Title Overlay
+    this.titleOverlayEl = document.createElement('div');
+    this.titleOverlayEl.className = 'overlay-screen';
+    this.titleOverlayEl.innerHTML = `
+      <div class="overlay-card">
+        <div class="title-crest" aria-hidden="true">
+          <svg viewBox="0 0 120 76" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="agPeakSnow" x1="60" y1="6" x2="60" y2="66" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#f8fafc"/>
+                <stop offset="45%" stop-color="#bae6fd"/>
+                <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.25"/>
+              </linearGradient>
+              <linearGradient id="agSun" x1="60" y1="0" x2="60" y2="48" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#fef08a" stop-opacity="0.85"/>
+                <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+              </linearGradient>
+            </defs>
+            <circle cx="60" cy="24" r="21" fill="url(#agSun)"/>
+            <path d="M8 66L36 26L52 47L60 12L74 36L86 22L112 66H8Z" fill="rgba(15, 23, 42, 0.72)" stroke="#bae6fd" stroke-width="1.6" stroke-linejoin="round"/>
+            <path d="M60 12L50 32L56 29L60 35L65 29L71 33L60 12Z" fill="url(#agPeakSnow)"/>
+            <path d="M36 26L28 38L34 36L37 40L41 35L45 38L36 26Z" fill="#e0f2fe" opacity="0.85"/>
+            <path d="M86 22L79 33L84 31L87 35L91 31L95 34L86 22Z" fill="#e0f2fe" opacity="0.85"/>
+            <path d="M51 54C47 47 40 44 36 47M69 54C73 47 80 44 84 47" stroke="#fde047" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M55 58L60 66L65 58L62 52H58L55 58Z" fill="#f8fafc"/>
+          </svg>
+        </div>
+        <div class="title-eyebrow">High-Altitude Survival</div>
+        <h1 class="title-heading">Alpine Goat Simulator</h1>
+        <p class="title-subtitle">
+          Scale near-vertical peaks, feed your mineral cravings, outclimb predators, and grow your alpine herd.
+        </p>
+        <div class="feature-chips">
+          <span class="feature-chip">⛰ Goat-Only Steep Cliffs</span>
+          <span class="feature-chip">🌿 Grass, 💎 Salt &amp; 💧 Water</span>
+          <span class="feature-chip">🐺 Wolf Packs &amp; Cliff Lions</span>
+          <span class="feature-chip">💥 Head-Butts &amp; Baby Kids</span>
+        </div>
+        <div class="controls-grid">
+          <div class="controls-item"><span class="kbd">WASD</span><span>Move &amp; climb</span></div>
+          <div class="controls-item"><span class="kbd">SPACE</span><span>Jump / Cliff Leap</span></div>
+          <div class="controls-item"><span class="kbd">SHIFT</span><span>Sprint (stamina)</span></div>
+          <div class="controls-item"><span class="kbd">E</span><span>Eat / Lick / Drink</span></div>
+          <div class="controls-item"><span class="kbd">Drag / ← →</span><span>Rotate camera</span></div>
+          <div class="controls-item"><span class="kbd">Scroll</span><span>Zoom in / out</span></div>
+        </div>
+        <div class="goals-summary">
+          <strong>Survive the Peaks:</strong> Graze <strong>grass</strong> and lick <strong>salt</strong> for a <strong>Mineral Rush</strong>. Licking salt spikes your thirst — descend to <strong>valley water holes</strong> and risk the predators! Outclimb wolves &amp; bears past 52°; sheer <strong>77°+</strong> walls shake off cliff lions.
+        </div>
+        <button type="button" class="primary-btn" data-action="play">Play</button>
+      </div>
+    `;
+    this.root.appendChild(this.titleOverlayEl);
+    this.playBtn = this.titleOverlayEl.querySelector('[data-action="play"]') as HTMLButtonElement;
+
+    // 4. Game Over Overlay
+    this.gameOverOverlayEl = document.createElement('div');
+    this.gameOverOverlayEl.className = 'overlay-screen hidden';
+    this.gameOverOverlayEl.innerHTML = `
+      <div class="overlay-card">
+        <div class="title-eyebrow" style="color:#fca5a5;">Run Ended</div>
+        <h2 class="gameover-heading">Fallen on the Peak</h2>
+        <p class="gameover-cause">Claimed by the mountain.</p>
+        <div class="gameover-stats">
+          <div class="gameover-stat">
+            <span class="gameover-stat-label">⏱ Survival Time</span>
+            <span class="gameover-stat-value" data-go="time">0:00</span>
+          </div>
+          <div class="gameover-stat">
+            <span class="gameover-stat-label">🌿 Grass Eaten</span>
+            <span class="gameover-stat-value" data-go="grass">0</span>
+          </div>
+          <div class="gameover-stat">
+            <span class="gameover-stat-label">💎 Salt Licked</span>
+            <span class="gameover-stat-value" data-go="salt">0</span>
+          </div>
+          <div class="gameover-stat">
+            <span class="gameover-stat-label">💧 Water Drunk</span>
+            <span class="gameover-stat-value" data-go="water">0</span>
+          </div>
+          <div class="gameover-stat">
+            <span class="gameover-stat-label">💥 Head-Butts Won</span>
+            <span class="gameover-stat-value" data-go="headbutts">0</span>
+          </div>
+          <div class="gameover-stat">
+            <span class="gameover-stat-label">🐐 Kids Born</span>
+            <span class="gameover-stat-value" data-go="kids">0</span>
+          </div>
+        </div>
+        <button type="button" class="primary-btn" data-action="restart">Play Again</button>
+      </div>
+    `;
+    this.root.appendChild(this.gameOverOverlayEl);
+    this.gameOverCauseEl = this.gameOverOverlayEl.querySelector('.gameover-cause') as HTMLParagraphElement;
+    this.goTimeEl = this.gameOverOverlayEl.querySelector('[data-go="time"]') as HTMLSpanElement;
+    this.goGrassEl = this.gameOverOverlayEl.querySelector('[data-go="grass"]') as HTMLSpanElement;
+    this.goSaltEl = this.gameOverOverlayEl.querySelector('[data-go="salt"]') as HTMLSpanElement;
+    this.goWaterEl = this.gameOverOverlayEl.querySelector('[data-go="water"]') as HTMLSpanElement;
+    this.goHeadbuttsEl = this.gameOverOverlayEl.querySelector('[data-go="headbutts"]') as HTMLSpanElement;
+    this.goKidsEl = this.gameOverOverlayEl.querySelector('[data-go="kids"]') as HTMLSpanElement;
+    this.restartBtn = this.gameOverOverlayEl.querySelector('[data-action="restart"]') as HTMLButtonElement;
+
+    // Bind listeners (always blur button so Space doesn't re-trigger clicks)
+    this.onPlayClick = () => {
+      this.playBtn.blur();
+      this.callbacks.onStart();
+    };
+    this.onRestartClick = () => {
+      this.restartBtn.blur();
+      this.callbacks.onRestart();
+    };
+    this.onMuteClick = () => {
+      this.muteBtn.blur();
+      const nowMuted = this.callbacks.onToggleMute();
+      this.setMuted(nowMuted);
+    };
+
+    this.playBtn.addEventListener('click', this.onPlayClick);
+    this.restartBtn.addEventListener('click', this.onRestartClick);
+    this.muteBtn.addEventListener('click', this.onMuteClick);
+
+    this.showTitle();
+  }
+
+  private clearToasts(): void {
+    for (const timer of this.toastTimers) {
+      window.clearTimeout(timer);
+    }
+    this.toastTimers.clear();
+    this.toastStackEl.innerHTML = '';
+  }
+
+  public showTitle(): void {
+    this.clearToasts();
+    this.titleOverlayEl.classList.remove('hidden');
+    this.gameOverOverlayEl.classList.add('hidden');
+    this.hudLayerEl.classList.add('hidden');
+    this.vignetteEl.style.opacity = '0';
+    this.vignetteEl.classList.remove('active');
+  }
+
+  public showPlaying(): void {
+    this.clearToasts();
+    this.titleOverlayEl.classList.add('hidden');
+    this.gameOverOverlayEl.classList.add('hidden');
+    this.hudLayerEl.classList.remove('hidden');
+  }
+
+  public showGameOver(cause: string, player: PlayerState): void {
+    this.titleOverlayEl.classList.add('hidden');
+    this.hudLayerEl.classList.add('hidden');
+    this.gameOverOverlayEl.classList.remove('hidden');
+    this.vignetteEl.style.opacity = '0.55';
+    this.vignetteEl.classList.remove('active');
+
+    this.gameOverCauseEl.textContent = cause || 'The alpine wilderness proved too harsh.';
+    this.goTimeEl.textContent = formatTime(player.survivalTime);
+    this.goGrassEl.textContent = String(player.grassEaten);
+    this.goSaltEl.textContent = String(player.saltLicked);
+    this.goWaterEl.textContent = String(player.waterDrunk);
+    this.goHeadbuttsEl.textContent = String(player.headbuttsWon);
+    this.goKidsEl.textContent = String(player.kidsBorn);
+  }
+
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    const icon = this.muteBtn.querySelector('.muted-icon');
+    const text = this.muteBtn.querySelector('.muted-text');
+    if (icon) icon.textContent = this.muted ? '🔇' : '🔊';
+    if (text) text.textContent = this.muted ? 'Muted' : 'Sound On';
+  }
+
+  public pushToast(message: string, tone: ToastTone = 'info'): void {
+    const toast = document.createElement('div');
+    toast.className = `toast-item tone-${tone}`;
+    toast.textContent = message;
+    this.toastStackEl.appendChild(toast);
+
+    while (this.toastStackEl.children.length > TOAST_MAX) {
+      const oldest = this.toastStackEl.firstElementChild;
+      if (oldest) oldest.remove();
+    }
+
+    const fadeTimer = window.setTimeout(() => {
+      this.toastTimers.delete(fadeTimer);
+      toast.classList.add('fade-out');
+      const removeTimer = window.setTimeout(() => {
+        this.toastTimers.delete(removeTimer);
+        toast.remove();
+      }, 320);
+      this.toastTimers.add(removeTimer);
+    }, TOAST_LIFETIME_MS);
+    this.toastTimers.add(fadeTimer);
+  }
+
+  public update(
+    player: PlayerState,
+    prompt: InteractPrompt,
+    danger: DangerInfo,
+    blips: MinimapBlip[],
+    slopeDeg: number,
+    onCliff: boolean,
+    elevation: number,
+    worldRadius: number,
+  ): void {
+    const now = performance.now();
+    const dt = Math.min(0.1, Math.max(0, (now - this.lastPerfNow) / 1000));
+    this.lastPerfNow = now;
+    this.animClock += dt;
+
+    // 1. Vitals
+    const healthRatio = clamp01(player.health / Math.max(1, player.maxHealth));
+    const hungerRatio = clamp01(player.hunger / Math.max(1, player.maxHunger));
+    const waterRatio = clamp01(player.water / Math.max(1, player.maxWater));
+    const saltRatio = clamp01(player.salt / Math.max(1, player.maxSalt));
+    const staminaRatio = clamp01(player.stamina / Math.max(1, player.maxStamina));
+
+    this.healthFill.style.width = `${(healthRatio * 100).toFixed(1)}%`;
+    this.healthVal.textContent = String(Math.ceil(player.health));
+    this.healthRow.classList.toggle('low', healthRatio < 0.3);
+
+    this.hungerFill.style.width = `${(hungerRatio * 100).toFixed(1)}%`;
+    this.hungerVal.textContent = String(Math.ceil(player.hunger));
+    this.hungerRow.classList.toggle('low', hungerRatio < 0.25);
+
+    this.waterFill.style.width = `${(waterRatio * 100).toFixed(1)}%`;
+    this.waterVal.textContent = String(Math.ceil(player.water));
+    this.waterRow.classList.toggle('low', waterRatio < 0.25);
+
+    const saltyThirstActive = player.saltThirst > 15;
+    this.waterRow.classList.toggle('salty-thirst', saltyThirstActive);
+    this.saltyThirstBadge.classList.toggle('hidden', !saltyThirstActive);
+    if (saltyThirstActive) {
+      const drainMult =
+        (1.05 + (player.saltThirst / 100) * 3.6 + (player.mineralRushTimer > 0 ? 0.95 : 0)) /
+        1.05;
+      this.saltyThirstBadge.textContent = `🧂 Salty Thirst · ×${drainMult.toFixed(1)}`;
+    }
+
+    this.saltFill.style.width = `${(saltRatio * 100).toFixed(1)}%`;
+    this.saltVal.textContent = String(Math.ceil(player.salt));
+    this.saltRow.classList.toggle('low', saltRatio < 0.2 && player.mineralRushTimer <= 0);
+
+    const rushActive = player.mineralRushTimer > 0;
+    this.saltRow.classList.toggle('mineral-rush', rushActive);
+    this.mineralRushBadge.classList.toggle('hidden', !rushActive);
+    if (rushActive) {
+      this.mineralRushBadge.textContent = `✦ Mineral Rush · ${player.mineralRushTimer.toFixed(1)}s`;
+    }
+
+    this.staminaFill.style.width = `${(staminaRatio * 100).toFixed(1)}%`;
+    this.staminaVal.textContent = String(Math.ceil(player.stamina));
+
+    // 2. Slope / Elevation & Cliff-Grip telemetry
+    const clampedSlope = Math.round(Math.max(0, Math.min(90, slopeDeg)));
+    const clampedElev = Math.round(elevation);
+    this.altitudeEl.textContent = `⛰ ${clampedElev}m`;
+    this.slopeEl.textContent = `${clampedSlope}°`;
+    const showCliffBanner = onCliff || clampedSlope >= 77;
+    this.telemetryEl.classList.toggle('on-cliff', showCliffBanner);
+    if (clampedSlope >= 77) {
+      this.cliffGripTextEl.textContent = 'SHEER CLIFF · Only Goats Can Climb Here!';
+    } else if (onCliff) {
+      this.cliffGripTextEl.textContent = 'CLIFF GRIP · Wolves & Bears Blocked (Watch for Lions!)';
+    }
+
+    // 3. Stats
+    this.statGrass.textContent = String(player.grassEaten);
+    this.statSalt.textContent = String(player.saltLicked);
+    this.statWater.textContent = String(player.waterDrunk);
+    this.statHeadbutts.textContent = String(player.headbuttsWon);
+    this.statKids.textContent = String(player.kidsBorn);
+    this.statTime.textContent = formatTime(player.survivalTime);
+
+    // 4. Interact Prompt
+    if (prompt) {
+      this.promptEl.className = `interact-prompt type-${prompt.type}`;
+      this.promptKeyEl.textContent = prompt.key;
+      this.promptLabelEl.textContent = prompt.label;
+    } else {
+      this.promptEl.className = 'interact-prompt hidden';
+    }
+
+    // 5. Predator Warning & Danger Vignette
+    this.updateDanger(danger, healthRatio);
+
+    // 6. Minimap
+    this.drawMinimap(player, blips, worldRadius);
+  }
+
+  private updateDanger(danger: DangerInfo, healthRatio: number): void {
+    const showWarning =
+      danger.nearestKind !== null &&
+      (danger.state === 'alert' || danger.state === 'chase' || danger.state === 'attack');
+
+    if (showWarning && danger.nearestKind) {
+      const name = formatPredatorName(danger.nearestKind);
+      const dist = Math.max(0, Math.round(danger.nearestDist));
+      let verb = 'NEARBY';
+      if (danger.state === 'alert') verb = 'SPOTTED';
+      else if (danger.state === 'chase') verb = 'CHASING';
+      else if (danger.state === 'attack') verb = 'ATTACKING';
+      const extra = danger.chasingCount > 1 ? ` · ×${danger.chasingCount}` : '';
+
+      this.warningEl.className = `predator-warning ${danger.state}`;
+      this.warningTextEl.textContent = `${name} ${verb} · ${dist}m${extra}`;
+    } else {
+      this.warningEl.className = 'predator-warning hidden';
+    }
+
+    let vignetteOpacity = 0;
+    if (danger.nearestKind !== null) {
+      const proximity = clamp01(1 - danger.nearestDist / 48);
+      if (danger.state === 'attack') vignetteOpacity = 0.72 + proximity * 0.28;
+      else if (danger.state === 'chase') vignetteOpacity = 0.3 + proximity * 0.52;
+      else if (danger.state === 'alert') vignetteOpacity = 0.1 + proximity * 0.22;
+    }
+    if (healthRatio < 0.32) {
+      const lowHealthVignette = clamp01((0.32 - healthRatio) / 0.32) * 0.55;
+      vignetteOpacity = Math.max(vignetteOpacity, lowHealthVignette);
+    }
+
+    this.vignetteEl.style.opacity = vignetteOpacity.toFixed(3);
+    this.vignetteEl.classList.toggle('active', vignetteOpacity > 0.32);
+  }
+
+  private drawMinimap(player: PlayerState, blips: MinimapBlip[], worldRadius: number): void {
+    const ctx = this.minimapCtx;
+    if (!ctx) return;
+
+    const size = MINIMAP_SIZE;
+    const cx = size / 2;
+    const cy = size / 2;
+    const mapRadius = size / 2 - 4;
+    const invWorld = 1 / Math.max(1, worldRadius);
+
+    ctx.save();
+    ctx.setTransform(this.minimapDpr, 0, 0, this.minimapDpr, 0, 0);
+    ctx.clearRect(0, 0, size, size);
+
+    // Circular clip
+    ctx.beginPath();
+    ctx.arc(cx, cy, mapRadius, 0, Math.PI * 2);
+    ctx.clip();
+
+    // Elevation radial backdrop (snow peak center → rocky slopes → alpine valley)
+    const bg = ctx.createRadialGradient(cx, cy, 2, cx, cy, mapRadius);
+    bg.addColorStop(0.0, '#365066');
+    bg.addColorStop(0.24, '#273c4d');
+    bg.addColorStop(0.55, '#172936');
+    bg.addColorStop(0.84, '#132a27');
+    bg.addColorStop(1.0, '#09141d');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, size, size);
+
+    // Elevation contour rings
+    const ringFracs = [0.2, 0.4, 0.62, 0.82];
+    ctx.lineWidth = 1;
+    for (let i = 0; i < ringFracs.length; i++) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, mapRadius * ringFracs[i], 0, Math.PI * 2);
+      ctx.strokeStyle =
+        i === 0
+          ? 'rgba(224, 242, 254, 0.32)'
+          : i === 1
+            ? 'rgba(186, 230, 253, 0.2)'
+            : 'rgba(148, 197, 219, 0.14)';
+      ctx.stroke();
+    }
+
+    // Subtle compass crosshairs
+    ctx.strokeStyle = 'rgba(224, 242, 254, 0.08)';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - mapRadius);
+    ctx.lineTo(cx, cy + mapRadius);
+    ctx.moveTo(cx - mapRadius, cy);
+    ctx.lineTo(cx + mapRadius, cy);
+    ctx.stroke();
+
+    // Central peak triangle mark
+    ctx.fillStyle = 'rgba(240, 249, 255, 0.42)';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 4);
+    ctx.lineTo(cx - 4, cy + 3);
+    ctx.lineTo(cx + 4, cy + 3);
+    ctx.closePath();
+    ctx.fill();
+
+    const pulse = 0.5 + 0.5 * Math.sin(this.animClock * 8.5);
+
+    const mapPoint = (wx: number, wz: number): [number, number] => {
+      const nx = wx * invWorld;
+      const nz = wz * invWorld;
+      const dist = Math.hypot(nx, nz);
+      const scale = dist > 0.96 ? 0.96 / dist : 1;
+      return [cx + nx * scale * mapRadius, cy + nz * scale * mapRadius];
+    };
+
+    // Draw water pools first, then resources, goats, and predators so markers stay visible on top
+    for (const blip of blips) {
+      if (blip.kind !== 'water') continue;
+      const [bx, by] = mapPoint(blip.x, blip.z);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.55)';
+      ctx.strokeStyle = '#bae6fd';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(bx, by, 5.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    for (const blip of blips) {
+      if (blip.kind !== 'grass' && blip.kind !== 'salt') continue;
+      const [bx, by] = mapPoint(blip.x, blip.z);
+      if (blip.kind === 'grass') {
+        ctx.fillStyle = '#4ade80';
+        ctx.beginPath();
+        ctx.arc(bx, by, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#67e8f9';
+        ctx.beginPath();
+        ctx.moveTo(bx, by - 3);
+        ctx.lineTo(bx + 2.6, by);
+        ctx.lineTo(bx, by + 3);
+        ctx.lineTo(bx - 2.6, by);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Goats
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 10px system-ui, sans-serif';
+    for (const blip of blips) {
+      if (
+        blip.kind !== 'goat_male' &&
+        blip.kind !== 'goat_female' &&
+        blip.kind !== 'goat_kid'
+      ) {
+        continue;
+      }
+      const [bx, by] = mapPoint(blip.x, blip.z);
+      if (blip.kind === 'goat_male') {
+        ctx.fillStyle = '#60a5fa';
+        ctx.fillText('♂', bx, by);
+      } else if (blip.kind === 'goat_female') {
+        ctx.fillStyle = '#f472b6';
+        ctx.fillText('♀', bx, by);
+      } else {
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath();
+        ctx.arc(bx, by, 2.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Predators
+    for (const blip of blips) {
+      if (blip.kind !== 'wolf' && blip.kind !== 'lion' && blip.kind !== 'bear') continue;
+      const [bx, by] = mapPoint(blip.x, blip.z);
+      const color =
+        blip.kind === 'bear' ? '#ef4444' : blip.kind === 'lion' ? '#fb923c' : '#f97316';
+      const r = blip.kind === 'bear' ? 3.8 : 3.2;
+
+      if (blip.alert) {
+        ctx.strokeStyle = `rgba(248, 113, 113, ${(0.35 + pulse * 0.55).toFixed(2)})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(bx, by, r + 2.5 + pulse * 3.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(bx, by, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#fef2f2';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+    }
+
+    // Player heading cone & chevron arrow
+    // Shared convention: forward is +Z, yaw = atan2(dirX, dirZ)
+    const [px, py] = mapPoint(player.position.x, player.position.z);
+    const angle = Math.atan2(Math.cos(player.yaw), Math.sin(player.yaw));
+
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(angle);
+
+    // Heading sight cone
+    const coneGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, 18);
+    coneGrad.addColorStop(0, 'rgba(254, 249, 195, 0.42)');
+    coneGrad.addColorStop(1, 'rgba(254, 249, 195, 0)');
+    ctx.fillStyle = coneGrad;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, 18, -0.52, 0.52);
+    ctx.closePath();
+    ctx.fill();
+
+    // Player triangle
+    ctx.fillStyle = '#fde047';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(6.2, 0);
+    ctx.lineTo(-4.2, -3.9);
+    ctx.lineTo(-2.1, 0);
+    ctx.lineTo(-4.2, 3.9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  public dispose(): void {
+    this.playBtn.removeEventListener('click', this.onPlayClick);
+    this.restartBtn.removeEventListener('click', this.onRestartClick);
+    this.muteBtn.removeEventListener('click', this.onMuteClick);
+
+    this.clearToasts();
+    this.styleEl.remove();
+    this.root.innerHTML = '';
+  }
+}
